@@ -14,10 +14,12 @@
   var PROPS = PropertiesService.getScriptProperties();
   var SHEET_NAME = 'MarketingStackDB';
   var VERSION = 'mstack-v1';
+  var ADMIN_ROLE = 'Marketing Technician';
+  var ADMIN_KEY = 'MPVTL-ADM-GKK8QNI5MHQD'; // server-side only; never sent to the browser
 
   /* ---------------- schema (single source of truth) ---------------- */
   var SCHEMA = {
-    Users:      ['id', 'email', 'name', 'role', 'customRole', 'company', 'createdAt', 'updatedAt'],
+    Users:      ['id', 'email', 'name', 'role', 'customRole', 'company', 'isAdmin', 'createdAt', 'updatedAt'],
     Tools:      ['id', 'slug', 'name', 'category', 'website', 'pricing', 'price', 'tags', 'integrations', 'verified', 'createdAt'],
     StackTools: ['id', 'userId', 'toolId', 'status', 'monthlyCost', 'seats', 'notes', 'startedAt', 'renewedAt', 'createdAt', 'updatedAt'],
     Meta:       ['key', 'value']
@@ -252,7 +254,8 @@
       categories: CATEGORIES, roles: ROLES, tools: tools,
       profile: profile ? {
         id: s(profile.id), email: s(profile.email), name: s(profile.name),
-        role: s(profile.role), customRole: s(profile.customRole), company: s(profile.company)
+        role: s(profile.role), customRole: s(profile.customRole), company: s(profile.company),
+        isAdmin: s(profile.isAdmin) === 'true'
       } : null,
       stack: stack,
       dbSheetId: PROPS.getProperty('DB_SHEET_ID') || ''
@@ -265,15 +268,99 @@
     var role = s(args.role);
     if (!role) return fail('role is required');
     if (role.length > 80) return fail('role must be 80 characters or fewer');
+    var isAdminRole = role.toLowerCase() === ADMIN_ROLE.toLowerCase();
+    if (isAdminRole && s(args.adminKey) !== ADMIN_KEY) {
+      return fail('That role is restricted. Admin access requires the administrator key.');
+    }
     var p = {
       id: userId, email: s(args.email), name: s(args.name), role: role,
       customRole: '', company: s(args.company) || 'MOA Professional Institute (MPVTL)',
+      isAdmin: isAdminRole ? 'true' : 'false',
       createdAt: nowIso(), updatedAt: nowIso()
     };
     var existing = findRow('Users', 'id', userId);
     if (existing) { p.createdAt = existing.createdAt; }
     upsert('Users', p, 'id');
-    return ok(p);
+    return ok({
+      id: p.id, email: p.email, name: p.name, role: p.role,
+      customRole: p.customRole, company: p.company, isAdmin: isAdminRole
+    });
+  }
+
+  function isAdmin(args) {
+    var uid = s(args.userId);
+    if (!uid || s(args.adminKey) !== ADMIN_KEY) return false;
+    var u = findRow('Users', 'id', uid);
+    return !!u && s(u.isAdmin) === 'true';
+  }
+
+  function actionClaimAdmin(args) {
+    var userId = s(args.userId);
+    if (!userId) return fail('userId required');
+    if (s(args.adminKey) !== ADMIN_KEY) return fail('Invalid administrator key.');
+    var existing = findRow('Users', 'id', userId);
+    if (!existing) return fail('Complete registration first.');
+    var p = {
+      id: userId, email: s(existing.email), name: s(existing.name), role: ADMIN_ROLE,
+      customRole: '', company: s(existing.company) || 'MOA Professional Institute (MPVTL)',
+      isAdmin: 'true', createdAt: s(existing.createdAt), updatedAt: nowIso()
+    };
+    upsert('Users', p, 'id');
+    return ok({ id: p.id, role: p.role, isAdmin: true, email: p.email, name: p.name, company: p.company });
+  }
+
+  function actionAdminData(args) {
+    if (!isAdmin(args)) return fail('Administrator access denied.');
+    var users = rowsToObjects('Users').map(function (u) {
+      return {
+        id: s(u.id), name: s(u.name), email: s(u.email), role: s(u.role),
+        company: s(u.company), isAdmin: s(u.isAdmin) === 'true', createdAt: s(u.createdAt)
+      };
+    });
+    var tools = rowsToObjects('Tools').map(function (t) {
+      return { id: s(t.id), slug: s(t.slug), name: s(t.name), category: s(t.category),
+        pricing: s(t.pricing), price: Number(t.price) || 0, verified: s(t.verified) === 'true' };
+    });
+    var toolMap = {}, userMap = {};
+    tools.forEach(function (t) { toolMap[t.id] = t; });
+    users.forEach(function (u) { userMap[u.id] = u; });
+    var stacks = rowsToObjects('StackTools').map(function (x) {
+      var t = toolMap[s(x.toolId)] || {};
+      var u = userMap[s(x.userId)] || {};
+      return {
+        id: s(x.id), userId: s(x.userId), userName: u.name || s(x.userId),
+        userEmail: u.email || '', role: u.role || 'Unknown', company: u.company || '',
+        toolId: s(x.toolId), toolName: t.name || s(x.toolId), category: t.category || 'OTHER',
+        status: s(x.status) || 'ACTIVE', monthlyCost: Number(x.monthlyCost) || 0,
+        seats: Number(x.seats) || 1, notes: s(x.notes), renewedAt: s(x.renewedAt)
+      };
+    });
+    var roles = {};
+    users.forEach(function (u) {
+      if (!roles[u.role]) roles[u.role] = { role: u.role, users: 0, tools: {}, spend: 0 };
+      roles[u.role].users++;
+    });
+    stacks.forEach(function (x) {
+      if (!roles[x.role]) roles[x.role] = { role: x.role, users: 0, tools: {}, spend: 0 };
+      roles[x.role].tools[x.toolName] = (roles[x.role].tools[x.toolName] || 0) + 1;
+      roles[x.role].spend += x.monthlyCost;
+    });
+    var byRole = Object.keys(roles).map(function (r) {
+      return {
+        role: r, users: roles[r].users, spend: roles[r].spend,
+        tools: Object.keys(roles[r].tools).map(function (n) {
+          return { name: n, count: roles[r].tools[n] };
+        }).sort(function (a, b) { return b.count - a.count; })
+      };
+    }).sort(function (a, b) { return b.users - a.users; });
+    var totalSpend = stacks.reduce(function (a, x) { return a + x.monthlyCost; }, 0);
+    return ok({
+      users: users, stacks: stacks, byRole: byRole,
+      stats: {
+        users: users.length, roles: byRole.length, stackEntries: stacks.length,
+        toolsInCatalog: tools.length, totalMonthlySpend: totalSpend
+      }
+    });
   }
 
   function actionAddToStack(args) {
@@ -352,6 +439,8 @@
       case 'ping':            return actionPing();
       case 'bootstrap':       return actionBootstrap(args);
       case 'saveProfile':     return actionSaveProfile(args);
+      case 'claimAdmin':      return actionClaimAdmin(args);
+      case 'adminData':       return actionAdminData(args);
       case 'addToStack':      return actionAddToStack(args);
       case 'updateStack':     return actionUpdateStack(args);
       case 'removeStack':     return actionRemoveStack(args);

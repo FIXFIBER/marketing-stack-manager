@@ -107,6 +107,16 @@ check('free-text role accepted', r.ok === true, JSON.stringify(r));
 r = call('saveProfile', { userId: 'user_bad', name: 'Bad User', email: 'b@x.com', role: '' });
 check('empty role rejected', r.ok === false, JSON.stringify(r));
 
+// admin role is locked behind the server-side key
+r = call('saveProfile', { userId: 'user_fake_admin', name: 'Fake', email: 'f@x.com', role: 'Marketing Technician' });
+check('admin role rejected without key', r.ok === false, JSON.stringify(r));
+r = call('adminData', { userId: 'user_fake_admin', adminKey: 'wrong' });
+check('adminData rejected without key', r.ok === false, JSON.stringify(r));
+r = call('claimAdmin', { userId: 'user_custom', adminKey: 'MPVTL-ADM-GKK8QNI5MHQD' });
+check('claimAdmin with key succeeds', r.ok === true && r.result.isAdmin === true, JSON.stringify(r));
+r = call('adminData', { userId: 'user_custom', adminKey: 'MPVTL-ADM-GKK8QNI5MHQD' });
+check('adminData returns all users', r.ok === true && r.result.stats.users >= 2, JSON.stringify(r && r.result && r.result.stats));
+
 r = call('addToStack', { userId: 'user_test', toolId, status: 'ACTIVE', monthlyCost: 199, seats: 3 });
 check('addToStack ok', r.ok === true, JSON.stringify(r));
 const stackId = r.result && r.result.id;

@@ -11,9 +11,21 @@
   var toastEl = document.getElementById('toast');
   var toastTimer = null;
 
+  /* Disable a button and show a spinner while an action runs; restore on done.
+   * Guarantees visible feedback so nobody double-clicks a workflow button. */
+  function withBusy(btn, fn) {
+    if (!btn) { fn(function () {}); return; }
+    var html = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<i class="ti ti-loader-2 spin"></i> Working...';
+    var restore = function () { if (btn && btn.isConnected) { btn.disabled = false; btn.innerHTML = html; } };
+    try { fn(restore); } catch (e) { restore(); throw e; }
+  }
+
   var S = {
     userId: localStorage.getItem('mstack_user_id') || '',
-    profile: null, tools: [], stack: [], categories: [], roles: [],
+    adminKey: localStorage.getItem('mstack_admin_key') || '',
+    profile: null, tools: [], stack: [], categories: [], roles: [], admin: null,
     view: 'dashboard', query: '', cat: 'ALL', status: 'ALL', init: false,
     dbId: ''
   };
@@ -141,6 +153,7 @@
     );
     // modal-scoped query, never #app (skill: modal elements live in #modalCard)
     modalCard.querySelector('#pfSave').addEventListener('click', function () {
+      var btn = this;
       var name = modalCard.querySelector('#pfName').value.trim();
       var email = modalCard.querySelector('#pfEmail').value.trim();
       var role = modalCard.querySelector('#pfRole').value.trim();
@@ -150,13 +163,14 @@
       }
       var payload = {
         userId: S.userId, name: name, email: email,
-        company: COMPANY.name, role: role, customRole: ''
+        company: COMPANY.name, role: role, customRole: '', adminKey: S.adminKey || undefined
       };
-      api('saveProfile', payload, function () {
-        S.profile = payload;
-        closeModal();
-        showToast('Registration complete');
-        if (after) after();
+      withBusy(btn, function (restore) {
+        api('saveProfile', payload, function (res) {
+          S.profile = res;
+          restore(); closeModal(); showToast('Registration complete');
+          if (after) after();
+        }, function (e) { restore(); showToast(e.message, true); });
       });
     });
   }
@@ -174,12 +188,11 @@
           navItem('dashboard', 'ti-layout-dashboard', 'My Stack') +
           navItem('discover', 'ti-compass', 'Discover') +
           navItem('export', 'ti-file-export', 'Export') +
-          navItem('settings', 'ti-settings', 'Settings') +
-          '<div class="sidebar-foot">Sheet DB<br><span class="mono">' + esc((S.dbId || '').slice(0, 14)) + '</span></div>' +
+          navItem('admin', 'ti-shield-check', 'Admin') +
         '</aside>' +
         '<div class="main">' +
           '<header class="topbar">' +
-            '<div class="crumb">Workspace / <b>' + esc(viewTitle(S.view)) + '</b></div>' +
+            '<div class="crumb">Workspace <i class="ti ti-chevron-right crumb-sep"></i> <b>' + esc(viewTitle(S.view)) + '</b></div>' +
             '<div class="top-actions">' +
               '<span class="role-pill"><i class="ti ti-user-circle"></i> ' + esc(roleLabel) + '</span>' +
               '<button class="btn sm" id="btnProfile"><i class="ti ti-user"></i> ' + esc(S.profile ? S.profile.name.split(' ')[0] : 'Profile') + '</button>' +
@@ -192,7 +205,13 @@
       b.addEventListener('click', function () { go(b.getAttribute('data-view')); });
     });
     app.querySelector('#btnProfile').addEventListener('click', function () {
-      showProfileModal(function () { renderShell(); draw(); });
+      var btn = this;
+      withBusy(btn, function (restore) {
+        api('bootstrap', { userId: S.userId }, function (res) {
+          S.profile = res.profile || S.profile;
+          restore(); showProfileModal(function () { renderShell(); draw(); });
+        }, function (e) { restore(); showToast(e.message, true); });
+      });
     });
   }
   function navItem(v, icon, label) {
@@ -200,7 +219,7 @@
            '<i class="ti ti-' + icon + '"></i><span>' + label + '</span></button>';
   }
   function viewTitle(v) {
-    return { dashboard: 'My Stack', discover: 'Discover', export: 'Export', settings: 'Settings' }[v] || 'My Stack';
+    return { dashboard: 'My Stack', discover: 'Discover', export: 'Export', admin: 'Admin' }[v] || 'My Stack';
   }
   function go(v) {
     S.view = v;
@@ -215,7 +234,7 @@
     if (S.view === 'dashboard') drawDashboard(view);
     else if (S.view === 'discover') drawDiscover(view);
     else if (S.view === 'export') drawExport(view);
-    else if (S.view === 'settings') drawSettings(view);
+    else if (S.view === 'admin') drawAdmin(view);
   }
 
   function drawDashboard(view) {
@@ -381,22 +400,28 @@
     );
     modalCard.querySelector('#edStatus').value = x.status;
     modalCard.querySelector('#edSave').addEventListener('click', function () {
+      var btn = this;
       var payload = {
         id: x.id, userId: S.userId, status: modalCard.querySelector('#edStatus').value,
         monthlyCost: Number(modalCard.querySelector('#edCost').value) || 0,
         seats: Number(modalCard.querySelector('#edSeats').value) || 1,
         notes: modalCard.querySelector('#edNotes').value
       };
-      api('updateStack', payload, function () {
-        x.status = payload.status; x.monthlyCost = payload.monthlyCost;
-        x.seats = payload.seats; x.notes = payload.notes;
-        closeModal(); draw(); showToast('Saved');
+      withBusy(btn, function (restore) {
+        api('updateStack', payload, function () {
+          x.status = payload.status; x.monthlyCost = payload.monthlyCost;
+          x.seats = payload.seats; x.notes = payload.notes;
+          restore(); closeModal(); draw(); showToast('Saved');
+        }, function (e) { restore(); showToast(e.message, true); });
       });
     });
     modalCard.querySelector('#edDelete').addEventListener('click', function () {
-      api('removeStack', { id: x.id, userId: S.userId }, function () {
-        S.stack = S.stack.filter(function (v) { return v.id !== x.id; });
-        closeModal(); draw(); showToast('Removed from stack');
+      var btn = this;
+      withBusy(btn, function (restore) {
+        api('removeStack', { id: x.id, userId: S.userId }, function () {
+          S.stack = S.stack.filter(function (v) { return v.id !== x.id; });
+          restore(); closeModal(); draw(); showToast('Removed from stack');
+        }, function (e) { restore(); showToast(e.message, true); });
       });
     });
   }
@@ -429,10 +454,12 @@
       Array.prototype.forEach.call(list.querySelectorAll('[data-add]'), function (b) {
         b.addEventListener('click', function () {
           var id = b.getAttribute('data-add');
-          api('addToStack', { userId: S.userId, toolId: id, status: 'ACTIVE', seats: 1,
-            monthlyCost: (notInStack.filter(function (t) { return t.id === id; })[0] || {}).price || 0 }, function (row) {
-            S.stack.push(row);
-            closeModal(); draw(); showToast('Tool added to your stack');
+          withBusy(b, function (restore) {
+            api('addToStack', { userId: S.userId, toolId: id, status: 'ACTIVE', seats: 1,
+              monthlyCost: (notInStack.filter(function (t) { return t.id === id; })[0] || {}).price || 0 }, function (row) {
+              S.stack.push(row);
+              restore(); closeModal(); draw(); showToast('Tool added to your stack');
+            }, function (e) { restore(); showToast(e.message, true); });
           });
         });
       });
@@ -452,6 +479,7 @@
       '<div class="modal-foot"><button class="btn primary" id="ctSave"><i class="ti ti-plus"></i> Add tool</button></div>'
     );
     modalCard.querySelector('#ctSave').addEventListener('click', function () {
+      var btn = this;
       var name = modalCard.querySelector('#ctName').value.trim();
       if (!name) { showToast('Name required', true); return; }
       var payload = {
@@ -459,13 +487,16 @@
         website: modalCard.querySelector('#ctWeb').value.trim(),
         price: Number(modalCard.querySelector('#ctPrice').value) || 0
       };
-      api('addCustomTool', payload, function (tool) {
-        S.tools.push({ id: tool.id, slug: tool.slug, name: tool.name, category: tool.category,
-          website: tool.website, pricing: tool.pricing, price: tool.price, tags: tool.tags,
-          integrations: tool.integrations, verified: false });
-        api('addToStack', { userId: S.userId, toolId: tool.id, status: 'ACTIVE', seats: 1 }, function (row) {
-          S.stack.push(row); closeModal(); draw(); showToast('Custom tool added');
-        });
+      withBusy(btn, function (restore) {
+        api('addCustomTool', payload, function (tool) {
+          S.tools.push({ id: tool.id, slug: tool.slug, name: tool.name, category: tool.category,
+            website: tool.website, pricing: tool.pricing, price: tool.price, tags: tool.tags,
+            integrations: tool.integrations, verified: false });
+          api('addToStack', { userId: S.userId, toolId: tool.id, status: 'ACTIVE', seats: 1,
+            monthlyCost: tool.price || 0 }, function (row) {
+            S.stack.push(row); restore(); closeModal(); draw(); showToast('Custom tool added');
+          });
+        }, function (e) { restore(); showToast(e.message, true); });
       });
     });
   }
@@ -509,9 +540,12 @@
       Array.prototype.forEach.call(host.querySelectorAll('[data-add-catalog]'), function (b) {
         b.addEventListener('click', function () {
           var id = b.getAttribute('data-add-catalog');
-          api('addToStack', { userId: S.userId, toolId: id, status: 'ACTIVE', seats: 1 }, function (row) {
-            S.stack.push(row); b.disabled = true; b.innerHTML = '<i class="ti ti-check"></i> In your stack';
-            showToast('Added to your stack');
+          var tool = S.tools.filter(function (t) { return t.id === id; })[0] || {};
+          withBusy(b, function (restore) {
+            api('addToStack', { userId: S.userId, toolId: id, status: 'ACTIVE', seats: 1, monthlyCost: tool.price || 0 }, function (row) {
+              S.stack.push(row); restore(); b.disabled = true;
+              b.innerHTML = '<i class="ti ti-check"></i> In your stack'; showToast('Added to your stack');
+            }, function (e) { restore(); showToast(e.message, true); });
           });
         });
       });
@@ -566,26 +600,97 @@
     return head + '\n' + lines.join('\n');
   }
 
-  /* ---------- settings ---------- */
-  function drawSettings(view) {
-    var p = S.profile || {};
+  /* ---------- admin ---------- */
+  function drawAdmin(view) {
+    if (!S.adminKey) {
+      view.innerHTML =
+        '<h1>Admin</h1><div class="sub">Restricted area. Enter the administrator key to continue.</div>' +
+        '<div class="card" style="max-width:480px;margin-top:18px">' +
+          '<div class="field-wrap"><label class="field">Administrator key</label>' +
+          '<input class="input" id="adKey" type="password" placeholder="Enter administrator key"></div>' +
+          '<button class="btn primary" id="adUnlock"><i class="ti ti-lock-open"></i> Unlock admin</button>' +
+        '</div>';
+      document.getElementById('adUnlock').addEventListener('click', function () {
+        var key = document.getElementById('adKey').value.trim();
+        if (!key) { showToast('Enter the administrator key', true); return; }
+        var btn = this;
+        withBusy(btn, function (restore) {
+          api('claimAdmin', { userId: S.userId, adminKey: key }, function (res) {
+            S.adminKey = key;
+            S.profile.role = res.role;
+            S.profile.isAdmin = true;
+            localStorage.setItem('mstack_admin_key', key);
+            restore();
+            showToast('Admin access granted');
+            saveAndRedraw();
+          }, function (e) { restore(); showToast(e.message, true); });
+        });
+      });
+      return;
+    }
+    view.innerHTML = '<div class="boot"><i class="ti ti-loader-2 spin"></i> Loading all users and tools...</div>';
+    api('adminData', { userId: S.userId, adminKey: S.adminKey }, function (d) {
+      S.admin = d;
+      renderAdmin(view, d);
+    }, function (e) {
+      view.innerHTML = '<div class="card empty"><i class="ti ti-lock"></i>' + esc(e.message) + '</div>';
+    });
+  }
+
+  function saveAndRedraw() {
+    api('bootstrap', { userId: S.userId }, function (res) {
+      S.profile = res.profile || S.profile;
+      S.stack = res.stack || [];
+      S.tools = res.tools || [];
+      renderShell();
+      draw();
+    });
+  }
+
+  function renderAdmin(view, d) {
+    var st = d.stats;
     view.innerHTML =
-      '<h1>Settings</h1><div class="sub">Your profile and backend connection.</div>' +
-      '<div class="card" style="max-width:620px;margin-top:18px">' +
-        '<h2>Profile</h2><div style="margin-top:14px">' +
-        '<div class="row between" style="padding:8px 0;border-bottom:1px solid var(--border)"><span class="muted">Name</span><b>' + esc(p.name || '-') + '</b></div>' +
-        '<div class="row between" style="padding:8px 0;border-bottom:1px solid var(--border)"><span class="muted">Email</span><b>' + esc(p.email || '-') + '</b></div>' +
-        '<div class="row between" style="padding:8px 0;border-bottom:1px solid var(--border)"><span class="muted">Role</span><b>' + esc(p.role || '-') + '</b></div>' +
-        '<div class="row between" style="padding:10px 0"><span class="muted">Company</span>' +
-          '<span class="company-chip"><img src="' + COMPANY.logo + '" alt=""> ' + esc(p.company || COMPANY.name) + '</span></div>' +
-        '</div><div class="modal-foot"><button class="btn" id="stEdit"><i class="ti ti-pencil"></i> Edit profile</button></div></div>' +
-      '<div class="card" style="max-width:620px;margin-top:14px">' +
-        '<h2>Data source</h2><p class="sub" style="margin:8px 0 14px">Google Sheet database, served by Apps Script.</p>' +
-        '<div class="mono muted" style="font-size:12px">Sheet ID: ' + esc(S.dbId || '-') + '</div>' +
-        '<div class="mono muted" style="font-size:12px">Endpoint: ' + esc(API ? API.slice(0, 70) + '...' : 'not configured') + '</div>' +
+      '<div class="between"><div><h1>Admin overview</h1>' +
+      '<div class="sub">All registered people and every tool added, across all roles.</div></div>' +
+      '<button class="btn" id="adRefresh"><i class="ti ti-refresh"></i> Refresh</button></div>' +
+      '<div class="stats">' +
+        stat('People', st.users, '') + stat('Roles', st.roles, '') +
+        stat('Tools added', st.stackEntries, '') + stat('Monthly spend', money(st.totalMonthlySpend), '') +
+      '</div>' +
+      '<div class="card" style="margin-bottom:16px"><div class="between" style="margin-bottom:12px">' +
+      '<h2>Tools by role</h2><span class="sub">' + st.toolsInCatalog + ' tools in catalog</span></div>' +
+        (d.byRole.length ? '<div class="grid">' + d.byRole.map(function (r) {
+          return '<div class="tile"><div class="tile-top"><div class="tile-title">' + esc(r.role) + '</div>' +
+            '<span class="chip">' + r.users + ' people</span></div>' +
+            '<div class="tile-meta" style="margin-bottom:8px">' + money(r.spend) + ' per month</div>' +
+            (r.tools.length ? '<div class="chips">' + r.tools.map(function (t) {
+              return '<span class="chip">' + esc(t.name) + ' x' + t.count + '</span>';
+            }).join('') + '</div>' : '<div class="sub">No tools added yet</div>') +
+            '</div>';
+        }).join('') + '</div>' : '<div class="empty">No data yet</div>') +
+      '</div>' +
+      '<div class="card"><h2 style="margin-bottom:12px">Every person and their tools</h2>' +
+        (d.users.length ? '<div class="table-wrap"><table><thead><tr>' +
+          '<th>Person</th><th>Role</th><th>Company</th><th>Tools</th><th>Cost/mo</th>' +
+          '</tr></thead><tbody>' + d.users.map(function (u) {
+            var mine = d.stacks.filter(function (x) { return x.userId === u.id; });
+            return '<tr><td><div class="tool-name">' + esc(u.name) + '</div>' +
+              '<div class="tool-cat">' + esc(u.email) + '</div></td>' +
+              '<td>' + esc(u.role) + (u.isAdmin ? ' <span class="badge active">admin</span>' : '') + '</td>' +
+              '<td>' + esc(u.company) + '</td><td>' +
+              (mine.length ? mine.map(function (x) {
+                return '<span class="chip">' + esc(x.toolName) + '</span>';
+              }).join(' ') : '<span class="muted">none</span>') + '</td>' +
+              '<td class="mono">' + money(mine.reduce(function (a, x) { return a + x.monthlyCost; }, 0)) + '</td></tr>';
+          }).join('') + '</tbody></table></div>' : '<div class="empty">No registrations yet</div>') +
       '</div>';
-    document.getElementById('stEdit').addEventListener('click', function () {
-      showProfileModal(function () { renderShell(); draw(); });
+    document.getElementById('adRefresh').addEventListener('click', function () {
+      var btn = this;
+      withBusy(btn, function (restore) {
+        api('adminData', { userId: S.userId, adminKey: S.adminKey }, function (data) {
+          restore(); renderAdmin(view, data); showToast('Refreshed');
+        }, function (e) { restore(); showToast(e.message, true); });
+      });
     });
   }
 
