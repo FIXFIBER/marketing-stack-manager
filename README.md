@@ -12,6 +12,8 @@ https://fixfiber.github.io/marketing-stack-manager/
 - **Branding:** MOA Professional Institute (MPVTL), official logo served from `docs/assets/mpvtl-logo.png`
 - **Backend / database:** Google Apps Script web app; Google Sheet is the database
 - **Registration:** full name, email, free-text role (user types their own), locked company (MPVTL)
+- **Admin:** "Marketing Technician" is a protected admin role. It cannot be self-claimed; unlocking requires a private server-side key entered in the Admin tab. Admin sees every user and every tool across all roles.
+- **Feedback:** every action button disables and shows a "Working..." spinner while the request runs
 - **Transport:** cross-origin GET to `/exec` with `action` + `data` params (CORS-safe)
 - **Sheet ID:** `1DIMkQMNBLvKoHhRbaUS1rAXvPA9HnT1oXEqr-twdt6M`
 - **GAS script ID:** `1cWmAb8d_Qeq5Zid_Hi6wEPa3gLqf8ovK24fi4Xtmb9wjFJquU8mMOISa`
