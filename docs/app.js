@@ -109,42 +109,53 @@
     });
   }
 
+  var COMPANY = {
+    name: 'MOA Professional Institute (MPVTL)',
+    short: 'MPVTL',
+    logo: 'assets/mpvtl-logo.png',
+    site: 'https://moaetscandg.org.ng/'
+  };
+
   function showProfileModal(after) {
-    var opts = S.roles.map(function (r) {
-      return '<option value="' + esc(r) + '">' + esc(prettyRole(r)) + '</option>';
-    }).join('');
+    var p = S.profile || {};
     openModal(
-      '<div class="modal-head"><h2>Set up your profile</h2>' +
+      '<div class="reg-brand">' +
+        '<img src="' + COMPANY.logo + '" alt="' + esc(COMPANY.short) + ' logo" class="reg-logo">' +
+        '<div class="reg-brand-text"><div class="reg-org">' + esc(COMPANY.name) + '</div>' +
+        '<div class="reg-tag">Marketing Stack Manager</div></div>' +
+      '</div>' +
+      '<div class="modal-head"><h2>Registration</h2>' +
       '<button class="icon-btn" data-close="1"><i class="ti ti-x"></i></button></div>' +
-      '<p class="sub" style="margin-bottom:18px">Your role decides which tools we recommend. You can change it later.</p>' +
-      '<div class="field-wrap"><label class="field">Your name</label><input class="input" id="pfName" placeholder="e.g. Idris Adeleke"></div>' +
-      '<div class="field-wrap"><label class="field">Email</label><input class="input" id="pfEmail" type="email" placeholder="you@company.com"></div>' +
-      '<div class="field-wrap"><label class="field">Company</label><input class="input" id="pfCompany" placeholder="Company name"></div>' +
-      '<div class="field-wrap"><label class="field">Your role</label><select class="input" id="pfRole">' + opts + '</select></div>' +
-      '<div class="field-wrap hidden" id="pfOtherWrap"><label class="field">Specify role</label><input class="input" id="pfOther"></div>' +
-      '<div class="modal-foot"><button class="btn primary" id="pfSave"><i class="ti ti-check"></i> Save and continue</button></div>'
+      '<p class="sub" style="margin-bottom:18px">Tell us who you are and what you do. Add your own role in your own words.</p>' +
+      '<div class="field-wrap"><label class="field">Full name</label>' +
+        '<input class="input" id="pfName" placeholder="e.g. Idris Adeleke" value="' + esc(p.name || '') + '"></div>' +
+      '<div class="field-wrap"><label class="field">Email address</label>' +
+        '<input class="input" id="pfEmail" type="email" placeholder="you@company.com" value="' + esc(p.email || '') + '"></div>' +
+      '<div class="field-wrap"><label class="field">Your role</label>' +
+        '<input class="input" id="pfRole" placeholder="Type your role, e.g. Growth Lead" value="' + esc(p.role || '') + '">' +
+        '<div class="help">Write whatever title you use. There is no fixed list.</div></div>' +
+      '<div class="field-wrap"><label class="field">Company</label>' +
+        '<div class="locked-field"><img src="' + COMPANY.logo + '" alt="" class="lock-logo">' +
+        '<span>' + esc(COMPANY.name) + '</span><i class="ti ti-lock"></i></div></div>' +
+      '<div class="modal-foot"><button class="btn primary" id="pfSave"><i class="ti ti-check"></i> Complete registration</button></div>'
     );
-    var roleSel = document.getElementById('pfRole');
-    function toggleOther() {
-      document.getElementById('pfOtherWrap').classList.toggle('hidden', roleSel.value !== 'OTHER');
-    }
-    roleSel.addEventListener('change', toggleOther);
-    toggleOther();
     // modal-scoped query, never #app (skill: modal elements live in #modalCard)
     modalCard.querySelector('#pfSave').addEventListener('click', function () {
       var name = modalCard.querySelector('#pfName').value.trim();
       var email = modalCard.querySelector('#pfEmail').value.trim();
-      if (!name || !email) { showToast('Name and email are required', true); return; }
-      var role = roleSel.value;
+      var role = modalCard.querySelector('#pfRole').value.trim();
+      if (!name || !email || !role) {
+        showToast('Name, email and role are required', true);
+        return;
+      }
       var payload = {
         userId: S.userId, name: name, email: email,
-        company: modalCard.querySelector('#pfCompany').value.trim(),
-        role: role, customRole: role === 'OTHER' ? modalCard.querySelector('#pfOther').value.trim() : ''
+        company: COMPANY.name, role: role, customRole: ''
       };
       api('saveProfile', payload, function () {
         S.profile = payload;
         closeModal();
-        showToast('Profile saved');
+        showToast('Registration complete');
         if (after) after();
       });
     });
@@ -152,11 +163,14 @@
 
   /* ---------- shell ---------- */
   function renderShell() {
-    var roleLabel = S.profile ? prettyRole(S.profile.role) : 'Set role';
+    var roleLabel = S.profile && S.profile.role ? S.profile.role : 'No role set';
     app.innerHTML =
       '<div class="shell">' +
         '<aside class="sidebar">' +
-          '<div class="brand"><div class="brand-mark"><i class="ti ti-stack-2"></i></div><span>StackLedger</span></div>' +
+          '<a class="brand" href="' + COMPANY.site + '" target="_blank" rel="noopener">' +
+            '<img src="' + COMPANY.logo + '" alt="' + esc(COMPANY.short) + '" class="brand-logo">' +
+          '</a>' +
+          '<div class="app-name">StackLedger</div>' +
           navItem('dashboard', 'ti-layout-dashboard', 'My Stack') +
           navItem('discover', 'ti-compass', 'Discover') +
           navItem('export', 'ti-file-export', 'Export') +
@@ -561,8 +575,9 @@
         '<h2>Profile</h2><div style="margin-top:14px">' +
         '<div class="row between" style="padding:8px 0;border-bottom:1px solid var(--border)"><span class="muted">Name</span><b>' + esc(p.name || '-') + '</b></div>' +
         '<div class="row between" style="padding:8px 0;border-bottom:1px solid var(--border)"><span class="muted">Email</span><b>' + esc(p.email || '-') + '</b></div>' +
-        '<div class="row between" style="padding:8px 0;border-bottom:1px solid var(--border)"><span class="muted">Role</span><b>' + esc(prettyRole(p.role)) + '</b></div>' +
-        '<div class="row between" style="padding:8px 0"><span class="muted">Company</span><b>' + esc(p.company || '-') + '</b></div>' +
+        '<div class="row between" style="padding:8px 0;border-bottom:1px solid var(--border)"><span class="muted">Role</span><b>' + esc(p.role || '-') + '</b></div>' +
+        '<div class="row between" style="padding:10px 0"><span class="muted">Company</span>' +
+          '<span class="company-chip"><img src="' + COMPANY.logo + '" alt=""> ' + esc(p.company || COMPANY.name) + '</span></div>' +
         '</div><div class="modal-foot"><button class="btn" id="stEdit"><i class="ti ti-pencil"></i> Edit profile</button></div></div>' +
       '<div class="card" style="max-width:620px;margin-top:14px">' +
         '<h2>Data source</h2><p class="sub" style="margin:8px 0 14px">Google Sheet database, served by Apps Script.</p>' +

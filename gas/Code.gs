@@ -262,10 +262,12 @@
   function actionSaveProfile(args) {
     var userId = s(args.userId);
     if (!userId) return fail('userId required');
-    if (ROLES.indexOf(s(args.role)) < 0) return fail('invalid role');
+    var role = s(args.role);
+    if (!role) return fail('role is required');
+    if (role.length > 80) return fail('role must be 80 characters or fewer');
     var p = {
-      id: userId, email: s(args.email), name: s(args.name), role: s(args.role),
-      customRole: s(args.customRole), company: s(args.company),
+      id: userId, email: s(args.email), name: s(args.name), role: role,
+      customRole: '', company: s(args.company) || 'MOA Professional Institute (MPVTL)',
       createdAt: nowIso(), updatedAt: nowIso()
     };
     var existing = findRow('Users', 'id', userId);

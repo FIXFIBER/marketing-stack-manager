@@ -102,6 +102,11 @@ check('saveProfile ok', r.ok === true, JSON.stringify(r));
 r = call('bootstrap', { userId: 'user_test' });
 check('profile persisted', r.result.profile && r.result.profile.role === 'SEO_SPECIALIST');
 
+r = call('saveProfile', { userId: 'user_custom', name: 'Custom User', email: 'c@x.com', role: 'Brand Strategist / Content Lead' });
+check('free-text role accepted', r.ok === true, JSON.stringify(r));
+r = call('saveProfile', { userId: 'user_bad', name: 'Bad User', email: 'b@x.com', role: '' });
+check('empty role rejected', r.ok === false, JSON.stringify(r));
+
 r = call('addToStack', { userId: 'user_test', toolId, status: 'ACTIVE', monthlyCost: 199, seats: 3 });
 check('addToStack ok', r.ok === true, JSON.stringify(r));
 const stackId = r.result && r.result.id;
