@@ -415,7 +415,8 @@
       Array.prototype.forEach.call(list.querySelectorAll('[data-add]'), function (b) {
         b.addEventListener('click', function () {
           var id = b.getAttribute('data-add');
-          api('addToStack', { userId: S.userId, toolId: id, status: 'ACTIVE', seats: 1 }, function (row) {
+          api('addToStack', { userId: S.userId, toolId: id, status: 'ACTIVE', seats: 1,
+            monthlyCost: (notInStack.filter(function (t) { return t.id === id; })[0] || {}).price || 0 }, function (row) {
             S.stack.push(row);
             closeModal(); draw(); showToast('Tool added to your stack');
           });
