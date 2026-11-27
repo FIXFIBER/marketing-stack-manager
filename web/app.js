@@ -1,0 +1,596 @@
+/* Marketing Stack Manager - no-build static SPA.
+ * Transport: GET to GAS /exec with action + data (cross-origin safe). */
+(function () {
+  'use strict';
+
+  var CFG = window.MSTACK_CONFIG || {};
+  var API = CFG.API_URL || '';
+  var app = document.getElementById('app');
+  var modal = document.getElementById('modal');
+  var modalCard = document.getElementById('modalCard');
+  var toastEl = document.getElementById('toast');
+  var toastTimer = null;
+
+  var S = {
+    userId: localStorage.getItem('mstack_user_id') || '',
+    profile: null, tools: [], stack: [], categories: [], roles: [],
+    view: 'dashboard', query: '', cat: 'ALL', status: 'ALL', init: false,
+    dbId: ''
+  };
+
+  /* ---------- transport ---------- */
+  function api(action, args, cb, errcb) {
+    if (!API) {
+      if (errcb) errcb(new Error('Backend URL not configured. Run deploy first.'));
+      else showToast('Backend not configured', true);
+      return;
+    }
+    var q = 'action=' + encodeURIComponent(action) +
+            '&data=' + encodeURIComponent(JSON.stringify(args || {})) +
+            '&_origin=' + encodeURIComponent(location.origin) +
+            '&_cb=' + Date.now();
+    var url = API + (API.indexOf('?') === -1 ? '?' : '&') + q;
+    var attempts = 0;
+    function go() {
+      attempts++;
+      fetch(url, { method: 'GET', cache: 'no-store' })
+        .then(function (r) { return r.text(); })
+        .then(function (t) {
+          var res;
+          try { res = JSON.parse(t); }
+          catch (e) { throw new Error('Bad response from backend: ' + t.slice(0, 120)); }
+          if (!res.ok) throw new Error(res.error || 'Request failed');
+          cb(res.result);
+        })
+        .catch(function (e) {
+          if (attempts < 2 && /Failed to fetch|NetworkError|Abort/i.test(String(e.message))) {
+            setTimeout(go, 900); // GAS cold-start retry
+          } else if (errcb) errcb(e);
+          else showToast(e.message, true);
+        });
+    }
+    go();
+  }
+
+  /* ---------- helpers ---------- */
+  function esc(v) {
+    return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function money(n) { return '$' + (Number(n) || 0).toLocaleString('en-US'); }
+  function initials(name) {
+    return String(name || '?').split(/\s+/).slice(0, 2).map(function (x) { return x[0] || ''; }).join('').toUpperCase();
+  }
+  function showToast(msg, isErr) {
+    toastEl.textContent = msg;
+    toastEl.className = 'toast' + (isErr ? ' err' : '');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toastEl.classList.add('hidden'); }, 3800);
+  }
+  function statusBadge(st) {
+    var s = String(st || 'ACTIVE').toLowerCase();
+    return '<span class="badge ' + s + '">' + esc(s) + '</span>';
+  }
+  function toolById(id) {
+    for (var i = 0; i < S.tools.length; i++) { if (S.tools[i].id === id) return S.tools[i]; }
+    return null;
+  }
+  function prettyRole(r) {
+    return String(r || '').replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, function (c) { return c.toUpperCase(); });
+  }
+
+  /* ---------- modal ---------- */
+  function openModal(html) {
+    modalCard.innerHTML = html;
+    modal.classList.remove('hidden');
+  }
+  function closeModal() { modal.classList.add('hidden'); modalCard.innerHTML = ''; }
+  modal.addEventListener('click', function (e) {
+    if (e.target && e.target.getAttribute('data-close')) closeModal();
+  });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeModal(); });
+
+  /* ---------- identity ---------- */
+  function ensureIdentity(cb) {
+    if (S.profile) { cb(); return; }
+    if (!S.userId) {
+      S.userId = 'user_' + Math.random().toString(36).slice(2, 10);
+      localStorage.setItem('mstack_user_id', S.userId);
+    }
+    api('bootstrap', { userId: S.userId }, function (res) {
+      S.tools = res.tools || [];
+      S.stack = res.stack || [];
+      S.categories = res.categories || [];
+      S.roles = res.roles || [];
+      S.dbId = res.dbSheetId || '';
+      if (res.profile) { S.profile = res.profile; cb(); }
+      else setTimeout(function () { showProfileModal(cb); }, 120);
+    });
+  }
+
+  function showProfileModal(after) {
+    var opts = S.roles.map(function (r) {
+      return '<option value="' + esc(r) + '">' + esc(prettyRole(r)) + '</option>';
+    }).join('');
+    openModal(
+      '<div class="modal-head"><h2>Set up your profile</h2>' +
+      '<button class="icon-btn" data-close="1"><i class="ti ti-x"></i></button></div>' +
+      '<p class="sub" style="margin-bottom:18px">Your role decides which tools we recommend. You can change it later.</p>' +
+      '<div class="field-wrap"><label class="field">Your name</label><input class="input" id="pfName" placeholder="e.g. Idris Adeleke"></div>' +
+      '<div class="field-wrap"><label class="field">Email</label><input class="input" id="pfEmail" type="email" placeholder="you@company.com"></div>' +
+      '<div class="field-wrap"><label class="field">Company</label><input class="input" id="pfCompany" placeholder="Company name"></div>' +
+      '<div class="field-wrap"><label class="field">Your role</label><select class="input" id="pfRole">' + opts + '</select></div>' +
+      '<div class="field-wrap hidden" id="pfOtherWrap"><label class="field">Specify role</label><input class="input" id="pfOther"></div>' +
+      '<div class="modal-foot"><button class="btn primary" id="pfSave"><i class="ti ti-check"></i> Save and continue</button></div>'
+    );
+    var roleSel = document.getElementById('pfRole');
+    function toggleOther() {
+      document.getElementById('pfOtherWrap').classList.toggle('hidden', roleSel.value !== 'OTHER');
+    }
+    roleSel.addEventListener('change', toggleOther);
+    toggleOther();
+    // modal-scoped query, never #app (skill: modal elements live in #modalCard)
+    modalCard.querySelector('#pfSave').addEventListener('click', function () {
+      var name = modalCard.querySelector('#pfName').value.trim();
+      var email = modalCard.querySelector('#pfEmail').value.trim();
+      if (!name || !email) { showToast('Name and email are required', true); return; }
+      var role = roleSel.value;
+      var payload = {
+        userId: S.userId, name: name, email: email,
+        company: modalCard.querySelector('#pfCompany').value.trim(),
+        role: role, customRole: role === 'OTHER' ? modalCard.querySelector('#pfOther').value.trim() : ''
+      };
+      api('saveProfile', payload, function () {
+        S.profile = payload;
+        closeModal();
+        showToast('Profile saved');
+        if (after) after();
+      });
+    });
+  }
+
+  /* ---------- shell ---------- */
+  function renderShell() {
+    var roleLabel = S.profile ? prettyRole(S.profile.role) : 'Set role';
+    app.innerHTML =
+      '<div class="shell">' +
+        '<aside class="sidebar">' +
+          '<div class="brand"><div class="brand-mark"><i class="ti ti-stack-2"></i></div><span>StackLedger</span></div>' +
+          navItem('dashboard', 'ti-layout-dashboard', 'My Stack') +
+          navItem('discover', 'ti-compass', 'Discover') +
+          navItem('export', 'ti-file-export', 'Export') +
+          navItem('settings', 'ti-settings', 'Settings') +
+          '<div class="sidebar-foot">Sheet DB<br><span class="mono">' + esc((S.dbId || '').slice(0, 14)) + '</span></div>' +
+        '</aside>' +
+        '<div class="main">' +
+          '<header class="topbar">' +
+            '<div class="crumb">Workspace / <b>' + esc(viewTitle(S.view)) + '</b></div>' +
+            '<div class="top-actions">' +
+              '<span class="role-pill"><i class="ti ti-user-circle"></i> ' + esc(roleLabel) + '</span>' +
+              '<button class="btn sm" id="btnProfile"><i class="ti ti-user"></i> ' + esc(S.profile ? S.profile.name.split(' ')[0] : 'Profile') + '</button>' +
+            '</div>' +
+          '</header>' +
+          '<main class="content" id="view"></main>' +
+        '</div>' +
+      '</div>';
+    Array.prototype.forEach.call(app.querySelectorAll('.nav-item'), function (b) {
+      b.addEventListener('click', function () { go(b.getAttribute('data-view')); });
+    });
+    app.querySelector('#btnProfile').addEventListener('click', function () {
+      showProfileModal(function () { renderShell(); draw(); });
+    });
+  }
+  function navItem(v, icon, label) {
+    return '<button class="nav-item ' + (S.view === v ? 'active' : '') + '" data-view="' + v + '">' +
+           '<i class="ti ti-' + icon + '"></i><span>' + label + '</span></button>';
+  }
+  function viewTitle(v) {
+    return { dashboard: 'My Stack', discover: 'Discover', export: 'Export', settings: 'Settings' }[v] || 'My Stack';
+  }
+  function go(v) {
+    S.view = v;
+    renderShell();
+    draw();
+  }
+
+  /* ---------- views ---------- */
+  function draw() {
+    var view = document.getElementById('view');
+    if (!view) return;
+    if (S.view === 'dashboard') drawDashboard(view);
+    else if (S.view === 'discover') drawDiscover(view);
+    else if (S.view === 'export') drawExport(view);
+    else if (S.view === 'settings') drawSettings(view);
+  }
+
+  function drawDashboard(view) {
+    var total = S.stack.reduce(function (a, x) { return a + (Number(x.monthlyCost) || 0); }, 0);
+    var seats = S.stack.reduce(function (a, x) { return a + (Number(x.seats) || 0); }, 0);
+    // STABLE skeleton: search input is built ONCE here, never re-rendered on typing.
+    view.innerHTML =
+      '<div class="between"><div><h1>My Stack</h1><div class="sub">Every tool your team uses to do its work, in one place.</div></div>' +
+      '<div class="row"><button class="btn" id="btnCustom"><i class="ti ti-plus"></i> Custom tool</button>' +
+      '<button class="btn primary" id="btnAdd"><i class="ti ti-circle-plus"></i> Add tool</button></div></div>' +
+      '<div class="stats">' +
+        stat('Tools in stack', S.stack.length, '') +
+        stat('Monthly spend', money(total), '') +
+        stat('Total seats', seats, '') +
+        stat('Categories', uniqCatCount(), '') +
+      '</div>' +
+      '<div class="card" style="padding:12px;margin-bottom:14px">' +
+        '<div class="row" style="gap:8px">' +
+          '<div style="flex:1;min-width:180px;position:relative">' +
+            '<i class="ti ti-search" style="position:absolute;left:11px;top:10px;color:#9ca3af"></i>' +
+            '<input class="input" id="dashSearch" placeholder="Search your stack..." style="padding-left:34px" value="' + esc(S.query) + '">' +
+          '</div>' +
+          '<select class="input" id="dashCat" style="width:auto;min-width:150px"></select>' +
+          '<select class="input" id="dashStatus" style="width:auto;min-width:130px">' +
+            opt('ALL', 'All statuses') + opt('ACTIVE', 'Active') + opt('EVALUATING', 'Evaluating') +
+            opt('DEPRECATED', 'Deprecated') + opt('REPLACED', 'Replaced') +
+          '</select>' +
+          '<button class="btn sm" id="btnToggle"><i class="ti ti-layout-rows"></i> View</button>' +
+        '</div>' +
+      '</div>' +
+      '<div id="dashResults"></div>';
+
+    // wire stable controls
+    var search = document.getElementById('dashSearch');
+    search.addEventListener('input', function () { S.query = search.value; drawResults(); });
+    var cat = document.getElementById('dashCat');
+    var catOpts = ['ALL'].concat(S.categories.filter(function (c) {
+      return S.stack.some(function (x) { var t = toolById(x.toolId); return t && t.category === c; });
+    }));
+    cat.innerHTML = catOpts.map(function (c) {
+      return opt(c, c === 'ALL' ? 'All categories' : prettyRole(c));
+    }).join('');
+    cat.value = catOpts.indexOf(S.cat) >= 0 ? S.cat : 'ALL';
+    S.cat = cat.value;
+    cat.addEventListener('change', function () { S.cat = cat.value; drawResults(); });
+    var st = document.getElementById('dashStatus');
+    st.value = S.status;
+    st.addEventListener('change', function () { S.status = st.value; drawResults(); });
+    document.getElementById('btnToggle').addEventListener('click', function () {
+      S.gridMode = !S.gridMode; drawResults();
+    });
+    document.getElementById('btnAdd').addEventListener('click', function () { showAddToolModal(); });
+    document.getElementById('btnCustom').addEventListener('click', function () { showCustomToolModal(); });
+    drawResults();
+  }
+
+  function opt(v, label) { return '<option value="' + esc(v) + '">' + esc(label) + '</option>'; }
+  function stat(label, value, small) {
+    return '<div class="stat"><div class="label">' + esc(label) + '</div><div class="value">' + esc(value) +
+           (small ? ' <small>' + esc(small) + '</small>' : '') + '</div></div>';
+  }
+  function uniqCatCount() {
+    var seen = {};
+    S.stack.forEach(function (x) { var t = toolById(x.toolId); if (t) seen[t.category] = 1; });
+    return Object.keys(seen).length;
+  }
+
+  function filteredStack() {
+    var q = S.query.toLowerCase();
+    return S.stack.filter(function (x) {
+      var t = toolById(x.toolId);
+      if (!t) return false;
+      if (S.cat !== 'ALL' && t.category !== S.cat) return false;
+      if (S.status !== 'ALL' && String(x.status) !== S.status) return false;
+      if (q && (t.name + ' ' + t.category + ' ' + t.tags + ' ' + (x.notes || '')).toLowerCase().indexOf(q) < 0) return false;
+      return true;
+    });
+  }
+
+  function drawResults() {
+    var host = document.getElementById('dashResults');
+    if (!host) return;
+    var rows = filteredStack();
+    if (!rows.length) {
+      host.innerHTML = '<div class="card empty"><i class="ti ti-stack-2"></i>' +
+        (S.stack.length ? 'No tools match these filters.' : 'Your stack is empty. Add your first tool to get started.') + '</div>';
+      return;
+    }
+    if (S.gridMode) {
+      host.innerHTML = '<div class="grid">' + rows.map(tileHTML).join('') + '</div>';
+    } else {
+      host.innerHTML =
+        '<div class="table-wrap"><table><thead><tr>' +
+        '<th>Tool</th><th>Category</th><th>Status</th><th>Cost/mo</th><th>Seats</th><th>Notes</th><th></th>' +
+        '</tr></thead><tbody>' + rows.map(rowHTML).join('') + '</tbody></table></div>';
+    }
+    wireStackRows(host);
+  }
+
+  function rowHTML(x) {
+    var t = toolById(x.toolId);
+    return '<tr data-id="' + esc(x.id) + '">' +
+      '<td><div class="tool-cell"><div class="tool-logo">' + esc(initials(t.name)) + '</div>' +
+        '<div><div class="tool-name">' + esc(t.name) + '</div><div class="tool-cat">' + esc(t.pricing) + '</div></div></div></td>' +
+      '<td>' + esc(prettyRole(t.category)) + '</td>' +
+      '<td>' + statusBadge(x.status) + '</td>' +
+      '<td class="mono">' + money(x.monthlyCost) + '</td>' +
+      '<td class="mono">' + esc(x.seats || 1) + '</td>' +
+      '<td class="muted">' + esc((x.notes || '').slice(0, 40)) + '</td>' +
+      '<td><button class="icon-btn" data-act="menu"><i class="ti ti-dots-vertical"></i></button></td>' +
+      '</tr>';
+  }
+
+  function tileHTML(x) {
+    var t = toolById(x.toolId);
+    return '<div class="tile" data-id="' + esc(x.id) + '">' +
+      '<div class="tile-top"><div style="display:flex;gap:10px;align-items:center">' +
+        '<div class="tool-logo">' + esc(initials(t.name)) + '</div><div><div class="tile-title">' + esc(t.name) + '</div>' +
+        '<div class="tile-meta">' + esc(prettyRole(t.category)) + '</div></div></div>' +
+        '<button class="icon-btn" data-act="menu"><i class="ti ti-dots-vertical"></i></button></div>' +
+      '<div class="row" style="gap:8px">' + statusBadge(x.status) +
+        '<span class="mono muted">' + money(x.monthlyCost) + '/mo</span>' +
+        '<span class="muted">' + esc(x.seats || 1) + ' seat' + (x.seats == 1 ? '' : 's') + '</span></div>' +
+      '<div class="chips"><span class="chip">' + esc(t.pricing) + '</span>' +
+        (t.integrations ? String(t.integrations).split(',').map(function (i) {
+          return '<span class="chip">Composio: ' + esc(i) + '</span>';
+        }).join('') : '') + '</div>' +
+      '</div>';
+  }
+
+  function wireStackRows(host) {
+    Array.prototype.forEach.call(host.querySelectorAll('[data-act="menu"]'), function (b) {
+      b.addEventListener('click', function () {
+        var id = b.closest('[data-id]').getAttribute('data-id');
+        var x = S.stack.filter(function (v) { return v.id === id; })[0];
+        if (x) showItemMenu(x);
+      });
+    });
+  }
+
+  function showItemMenu(x) {
+    var t = toolById(x.toolId);
+    openModal(
+      '<div class="modal-head"><h2>' + esc(t.name) + '</h2><button class="icon-btn" data-close="1"><i class="ti ti-x"></i></button></div>' +
+      '<div class="row" style="gap:8px;margin-bottom:16px">' + statusBadge(x.status) +
+      '<span class="chip">' + esc(prettyRole(t.category)) + '</span></div>' +
+      '<div id="editFields">' +
+        '<div class="field-wrap"><label class="field">Status</label><select class="input" id="edStatus">' +
+          ['ACTIVE','EVALUATING','DEPRECATED','REPLACED'].map(function (v) {
+            return opt(v, prettyRole(v)) + (x.status === v ? '' : '');
+          }).join('') + '</select></div>' +
+        '<div class="row"><div style="flex:1"><label class="field">Monthly cost ($)</label>' +
+          '<input class="input" id="edCost" type="number" min="0" value="' + Number(x.monthlyCost || 0) + '"></div>' +
+          '<div style="flex:1"><label class="field">Seats</label>' +
+          '<input class="input" id="edSeats" type="number" min="1" value="' + Number(x.seats || 1) + '"></div></div>' +
+        '<div class="field-wrap" style="margin-top:14px"><label class="field">Notes</label>' +
+          '<textarea class="input" id="edNotes" rows="3">' + esc(x.notes) + '</textarea></div>' +
+      '</div>' +
+      '<div class="modal-foot">' +
+        '<button class="btn danger" id="edDelete"><i class="ti ti-trash"></i> Remove</button>' +
+        '<button class="btn primary" id="edSave"><i class="ti ti-device-floppy"></i> Save changes</button>' +
+      '</div>'
+    );
+    modalCard.querySelector('#edStatus').value = x.status;
+    modalCard.querySelector('#edSave').addEventListener('click', function () {
+      var payload = {
+        id: x.id, userId: S.userId, status: modalCard.querySelector('#edStatus').value,
+        monthlyCost: Number(modalCard.querySelector('#edCost').value) || 0,
+        seats: Number(modalCard.querySelector('#edSeats').value) || 1,
+        notes: modalCard.querySelector('#edNotes').value
+      };
+      api('updateStack', payload, function () {
+        x.status = payload.status; x.monthlyCost = payload.monthlyCost;
+        x.seats = payload.seats; x.notes = payload.notes;
+        closeModal(); draw(); showToast('Saved');
+      });
+    });
+    modalCard.querySelector('#edDelete').addEventListener('click', function () {
+      api('removeStack', { id: x.id, userId: S.userId }, function () {
+        S.stack = S.stack.filter(function (v) { return v.id !== x.id; });
+        closeModal(); draw(); showToast('Removed from stack');
+      });
+    });
+  }
+
+  function showAddToolModal() {
+    var notInStack = S.tools.filter(function (t) {
+      return !S.stack.some(function (x) { return x.toolId === t.id; });
+    });
+    if (!notInStack.length) { showToast('All tools are already in your stack'); return; }
+    openModal(
+      '<div class="modal-head"><h2>Add a tool</h2><button class="icon-btn" data-close="1"><i class="ti ti-x"></i></button></div>' +
+      '<div class="field-wrap"><input class="input" id="addSearch" placeholder="Type a tool name or category..."></div>' +
+      '<div id="addList" style="max-height:340px;overflow:auto"></div>'
+    );
+    var input = modalCard.querySelector('#addSearch');
+    function renderList() {
+      var q = input.value.toLowerCase();
+      var match = notInStack.filter(function (t) {
+        return !q || (t.name + ' ' + t.category + ' ' + t.tags).toLowerCase().indexOf(q) >= 0;
+      });
+      var list = modalCard.querySelector('#addList');
+      if (!match.length) { list.innerHTML = '<div class="empty">No tools found</div>'; return; }
+      list.innerHTML = match.map(function (t) {
+        return '<div class="row between" style="padding:9px 4px;border-bottom:1px solid var(--border)" data-tool="' + esc(t.id) + '">' +
+          '<div style="display:flex;align-items:center;gap:10px"><div class="tool-logo">' + esc(initials(t.name)) + '</div>' +
+          '<div><div style="font-weight:600">' + esc(t.name) + '</div>' +
+          '<div class="tool-cat">' + esc(prettyRole(t.category)) + ' &middot; ' + esc(t.pricing) + '</div></div></div>' +
+          '<button class="btn sm primary" data-add="' + esc(t.id) + '">Add</button></div>';
+      }).join('');
+      Array.prototype.forEach.call(list.querySelectorAll('[data-add]'), function (b) {
+        b.addEventListener('click', function () {
+          var id = b.getAttribute('data-add');
+          api('addToStack', { userId: S.userId, toolId: id, status: 'ACTIVE', seats: 1 }, function (row) {
+            S.stack.push(row);
+            closeModal(); draw(); showToast('Tool added to your stack');
+          });
+        });
+      });
+    }
+    input.addEventListener('input', renderList);
+    renderList();
+  }
+
+  function showCustomToolModal() {
+    openModal(
+      '<div class="modal-head"><h2>Add a custom tool</h2><button class="icon-btn" data-close="1"><i class="ti ti-x"></i></button></div>' +
+      '<div class="field-wrap"><label class="field">Tool name</label><input class="input" id="ctName" placeholder="e.g. Internal CRM"></div>' +
+      '<div class="field-wrap"><label class="field">Category</label><select class="input" id="ctCat">' +
+        S.categories.map(function (c) { return opt(c, prettyRole(c)); }).join('') + '</select></div>' +
+      '<div class="row"><div style="flex:1"><label class="field">Website</label><input class="input" id="ctWeb"></div>' +
+      '<div style="flex:1"><label class="field">Price / mo ($)</label><input class="input" id="ctPrice" type="number" min="0"></div></div>' +
+      '<div class="modal-foot"><button class="btn primary" id="ctSave"><i class="ti ti-plus"></i> Add tool</button></div>'
+    );
+    modalCard.querySelector('#ctSave').addEventListener('click', function () {
+      var name = modalCard.querySelector('#ctName').value.trim();
+      if (!name) { showToast('Name required', true); return; }
+      var payload = {
+        name: name, category: modalCard.querySelector('#ctCat').value,
+        website: modalCard.querySelector('#ctWeb').value.trim(),
+        price: Number(modalCard.querySelector('#ctPrice').value) || 0
+      };
+      api('addCustomTool', payload, function (tool) {
+        S.tools.push({ id: tool.id, slug: tool.slug, name: tool.name, category: tool.category,
+          website: tool.website, pricing: tool.pricing, price: tool.price, tags: tool.tags,
+          integrations: tool.integrations, verified: false });
+        api('addToStack', { userId: S.userId, toolId: tool.id, status: 'ACTIVE', seats: 1 }, function (row) {
+          S.stack.push(row); closeModal(); draw(); showToast('Custom tool added');
+        });
+      });
+    });
+  }
+
+  /* ---------- discover ---------- */
+  function drawDiscover(view) {
+    var role = S.profile ? S.profile.role : 'GROWTH_LEAD';
+    var recommended = S.tools.filter(function (t) { return t.verified; });
+    view.innerHTML =
+      '<h1>Discover</h1><div class="sub">The marketing tool catalog. Add anything your team uses.</div>' +
+      '<div class="card" style="margin:18px 0;padding:14px">' +
+        '<div class="row"><div style="flex:1;position:relative">' +
+          '<i class="ti ti-search" style="position:absolute;left:11px;top:10px;color:#9ca3af"></i>' +
+          '<input class="input" id="discSearch" placeholder="Search 50+ marketing tools..." style="padding-left:34px"></div>' +
+          '<select class="input" id="discCat" style="width:auto;min-width:190px">' +
+            opt('ALL', 'All categories') + S.categories.map(function (c) { return opt(c, prettyRole(c)); }).join('') +
+          '</select></div></div>' +
+      '<div id="discResults"></div>';
+    var search = document.getElementById('discSearch');
+    var catSel = document.getElementById('discCat');
+    function render() {
+      var q = search.value.toLowerCase();
+      var list = recommended.filter(function (t) {
+        if (catSel.value !== 'ALL' && t.category !== catSel.value) return false;
+        return !q || (t.name + ' ' + t.category + ' ' + t.tags).toLowerCase().indexOf(q) >= 0;
+      });
+      var host = document.getElementById('discResults');
+      if (!list.length) { host.innerHTML = '<div class="card empty">No tools found</div>'; return; }
+      host.innerHTML = '<div class="grid">' + list.map(function (t) {
+        var added = S.stack.some(function (x) { return x.toolId === t.id; });
+        return '<div class="tile">' +
+          '<div class="tile-top"><div style="display:flex;gap:10px;align-items:center">' +
+            '<div class="tool-logo">' + esc(initials(t.name)) + '</div><div><div class="tile-title">' + esc(t.name) + '</div>' +
+            '<div class="tile-meta">' + esc(prettyRole(t.category)) + '</div></div></div></div>' +
+          '<div class="muted" style="font-size:12px;min-height:32px">' + esc((t.tags || '').replace(/,/g, ' &middot; ')) + '</div>' +
+          '<div class="chips"><span class="chip">' + esc(t.pricing) + '</span><span class="chip mono">' + money(t.price) + '/mo</span></div>' +
+          '<button class="btn sm ' + (added ? '' : 'primary') + '" data-add-catalog="' + esc(t.id) + '" ' + (added ? 'disabled' : '') + '>' +
+            '<i class="ti ti-' + (added ? 'check' : 'plus') + '"></i> ' + (added ? 'In your stack' : 'Add to stack') + '</button>' +
+          '</div>';
+      }).join('') + '</div>';
+      Array.prototype.forEach.call(host.querySelectorAll('[data-add-catalog]'), function (b) {
+        b.addEventListener('click', function () {
+          var id = b.getAttribute('data-add-catalog');
+          api('addToStack', { userId: S.userId, toolId: id, status: 'ACTIVE', seats: 1 }, function (row) {
+            S.stack.push(row); b.disabled = true; b.innerHTML = '<i class="ti ti-check"></i> In your stack';
+            showToast('Added to your stack');
+          });
+        });
+      });
+    }
+    search.addEventListener('input', render);
+    catSel.addEventListener('change', render);
+    render();
+  }
+
+  /* ---------- export ---------- */
+  function drawExport(view) {
+    view.innerHTML =
+      '<h1>Export</h1><div class="sub">Take your stack with you. Everything comes from the live Sheet.</div>' +
+      '<div class="card" style="max-width:620px;margin-top:18px">' +
+        '<div class="field-wrap"><label class="field">Format</label><select class="input" id="exFormat">' +
+          opt('csv', 'CSV (Excel / Google Sheets)') + opt('json', 'JSON') + opt('md', 'Markdown table') +
+        '</select></div>' +
+        '<div class="field-wrap"><label class="field">Scope</label><select class="input" id="exScope">' +
+          opt('all', 'Entire stack') + opt('active', 'Active tools only') +
+        '</select></div>' +
+        '<button class="btn primary" id="exGo"><i class="ti ti-download"></i> Generate export</button>' +
+      '</div>' +
+      '<div id="exOut" style="margin-top:16px"></div>';
+    document.getElementById('exGo').addEventListener('click', function () {
+      var fmt = document.getElementById('exFormat').value;
+      var scope = document.getElementById('exScope').value;
+      var rows = filteredStack().filter(function (x) { return scope === 'all' || x.status === 'ACTIVE'; });
+      var text = buildExport(rows, fmt);
+      document.getElementById('exOut').innerHTML =
+        '<div class="card"><div class="between" style="margin-bottom:10px"><h2>Preview</h2>' +
+        '<button class="btn sm" id="exCopy"><i class="ti ti-copy"></i> Copy</button></div>' +
+        '<pre class="mono" style="white-space:pre-wrap;background:var(--surface-2);padding:14px;border-radius:8px;max-height:340px;overflow:auto">' + esc(text) + '</pre></div>';
+      document.getElementById('exCopy').addEventListener('click', function () {
+        if (navigator.clipboard) navigator.clipboard.writeText(text).then(function () { showToast('Copied'); });
+        else showToast('Clipboard unavailable', true);
+      });
+    });
+  }
+  function buildExport(rows, fmt) {
+    if (fmt === 'json') return JSON.stringify(rows.map(function (x) {
+      var t = toolById(x.toolId);
+      return { tool: t.name, category: t.category, status: x.status, monthlyCost: x.monthlyCost,
+        seats: x.seats, notes: x.notes, renews: x.renewedAt };
+    }), null, 2);
+    var head = fmt === 'csv' ? 'Tool,Category,Status,Monthly Cost,Seats,Notes,Renewal' : '| Tool | Category | Status | Cost/mo | Seats | Notes |\n|---|---|---|---|---|---|';
+    var lines = rows.map(function (x) {
+      var t = toolById(x.toolId);
+      if (fmt === 'csv') return [t.name, t.category, x.status, x.monthlyCost, x.seats,
+        '"' + String(x.notes || '').replace(/"/g, '""') + '"', x.renewedAt || ''].join(',');
+      return '| ' + [t.name, prettyRole(t.category), x.status, money(x.monthlyCost), x.seats, x.notes || '-'].join(' | ') + ' |';
+    });
+    return head + '\n' + lines.join('\n');
+  }
+
+  /* ---------- settings ---------- */
+  function drawSettings(view) {
+    var p = S.profile || {};
+    view.innerHTML =
+      '<h1>Settings</h1><div class="sub">Your profile and backend connection.</div>' +
+      '<div class="card" style="max-width:620px;margin-top:18px">' +
+        '<h2>Profile</h2><div style="margin-top:14px">' +
+        '<div class="row between" style="padding:8px 0;border-bottom:1px solid var(--border)"><span class="muted">Name</span><b>' + esc(p.name || '-') + '</b></div>' +
+        '<div class="row between" style="padding:8px 0;border-bottom:1px solid var(--border)"><span class="muted">Email</span><b>' + esc(p.email || '-') + '</b></div>' +
+        '<div class="row between" style="padding:8px 0;border-bottom:1px solid var(--border)"><span class="muted">Role</span><b>' + esc(prettyRole(p.role)) + '</b></div>' +
+        '<div class="row between" style="padding:8px 0"><span class="muted">Company</span><b>' + esc(p.company || '-') + '</b></div>' +
+        '</div><div class="modal-foot"><button class="btn" id="stEdit"><i class="ti ti-pencil"></i> Edit profile</button></div></div>' +
+      '<div class="card" style="max-width:620px;margin-top:14px">' +
+        '<h2>Data source</h2><p class="sub" style="margin:8px 0 14px">Google Sheet database, served by Apps Script.</p>' +
+        '<div class="mono muted" style="font-size:12px">Sheet ID: ' + esc(S.dbId || '-') + '</div>' +
+        '<div class="mono muted" style="font-size:12px">Endpoint: ' + esc(API ? API.slice(0, 70) + '...' : 'not configured') + '</div>' +
+      '</div>';
+    document.getElementById('stEdit').addEventListener('click', function () {
+      showProfileModal(function () { renderShell(); draw(); });
+    });
+  }
+
+  /* ---------- boot ---------- */
+  function start() {
+    if (!API) {
+      app.innerHTML = '<div class="boot" style="color:#dc2626"><i class="ti ti-alert-triangle"></i> ' +
+        'Backend not configured. Set API_URL in config.js after deployment.</div>';
+      return;
+    }
+    api('ping', {}, function (res) {
+      ensureIdentity(function () {
+        S.init = true;
+        renderShell();
+        draw();
+      });
+    }, function (e) {
+      app.innerHTML = '<div class="boot" style="color:#dc2626"><i class="ti ti-alert-triangle"></i> ' +
+        'Cannot reach backend: ' + esc(e.message) + '</div>';
+    });
+  }
+
+  start();
+})();

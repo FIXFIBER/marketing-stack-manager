@@ -1,0 +1,395 @@
+/**
+ * Marketing Stack Manager - Google Apps Script backend
+ * Google Sheet IS the database. Static GitHub Pages frontend calls /exec via GET.
+ *
+ * Auth: anonymous web app (deployed as ANYONE). Identity is a lightweight
+ * profile (email + display name + role) chosen by the user and stored
+ * in localStorage on the client, passed as userId on every action.
+ */
+/**
+ * Gas entry points (doGet/doPost) MUST be global - no IIFE wrapper.
+ */
+'use strict';
+
+  var PROPS = PropertiesService.getScriptProperties();
+  var SHEET_NAME = 'MarketingStackDB';
+  var VERSION = 'mstack-v1';
+
+  /* ---------------- schema (single source of truth) ---------------- */
+  var SCHEMA = {
+    Users:      ['id', 'email', 'name', 'role', 'customRole', 'company', 'createdAt', 'updatedAt'],
+    Tools:      ['id', 'slug', 'name', 'category', 'website', 'pricing', 'price', 'tags', 'integrations', 'verified', 'createdAt'],
+    StackTools: ['id', 'userId', 'toolId', 'status', 'monthlyCost', 'seats', 'notes', 'startedAt', 'renewedAt', 'createdAt', 'updatedAt'],
+    Meta:       ['key', 'value']
+  };
+
+  var CATEGORIES = [
+    'ANALYTICS','SEO','CONTENT_CREATION','EMAIL_MARKETING','SOCIAL_MEDIA',
+    'PAID_ADVERTISING','CRM','MARKETING_AUTOMATION','PROJECT_MANAGEMENT',
+    'DESIGN','VIDEO','A_B_TESTING','CUSTOMER_FEEDBACK','AFFILIATE',
+    'INFLUENCER','EVENTS','PR','COMPETITIVE_INTEL','ATTRIBUTION',
+    'DATA_ENRICHMENT','OTHER'
+  ];
+
+  var ROLES = [
+    'CMO','VP_MARKETING','GROWTH_LEAD','CONTENT_MARKETER','SEO_SPECIALIST',
+    'PAID_ADS_MANAGER','EMAIL_MARKETER','MARKETING_OPS','SOCIAL_MEDIA_MANAGER',
+    'PRODUCT_MARKETER','BRAND_MANAGER','MARKETING_ANALYST','OTHER'
+  ];
+
+  var SEED_TOOLS = [
+    ['ahrefs','Ahrefs','SEO','https://ahrefs.com','paid',199,'keywords,backlinks,site-audit',''],
+    ['semrush','Semrush','SEO','https://semrush.com','paid',129,'keywords,competitor,ppc','semrush'],
+    ['gsc','Google Search Console','SEO','https://search.google.com/search-console','free',0,'indexing,performance',''],
+    ['screaming-frog','Screaming Frog','SEO','https://screamingfrog.co.uk','paid',209,'crawl,technical',''],
+    ['surfer','Surfer SEO','SEO','https://surferseo.com','paid',89,'content,optimization',''],
+    ['notion','Notion','CONTENT_CREATION','https://notion.so','freemium',10,'docs,wiki,projects','notion'],
+    ['google-docs','Google Docs','CONTENT_CREATION','https://docs.google.com','free',0,'writing,collaboration','googledocs'],
+    ['grammarly','Grammarly','CONTENT_CREATION','https://grammarly.com','freemium',12,'writing,editing',''],
+    ['canva','Canva','DESIGN','https://canva.com','freemium',12,'design,social-media','canva'],
+    ['figma','Figma','DESIGN','https://figma.com','freemium',12,'ui-design,prototyping',''],
+    ['klaviyo','Klaviyo','EMAIL_MARKETING','https://klaviyo.com','paid',45,'ecommerce,automation',''],
+    ['mailchimp','Mailchimp','EMAIL_MARKETING','https://mailchimp.com','freemium',13,'newsletter,automation',''],
+    ['convertkit','ConvertKit','EMAIL_MARKETING','https://convertkit.com','freemium',15,'creators,automation',''],
+    ['customerio','Customer.io','EMAIL_MARKETING','https://customer.io','paid',100,'behavioral,automation',''],
+    ['buffer','Buffer','SOCIAL_MEDIA','https://buffer.com','freemium',6,'scheduling,analytics','buffer'],
+    ['later','Later','SOCIAL_MEDIA','https://later.com','freemium',18,'visual,instagram',''],
+    ['typefully','Typefully','SOCIAL_MEDIA','https://typefully.com','freemium',12,'twitter,linkedin',''],
+    ['meta-ads','Meta Ads Manager','PAID_ADVERTISING','https://business.facebook.com/adsmanager','free',0,'facebook,instagram',''],
+    ['google-ads','Google Ads','PAID_ADVERTISING','https://ads.google.com','free',0,'search,display',''],
+    ['tiktok-ads','TikTok Ads Manager','PAID_ADVERTISING','https://ads.tiktok.com','free',0,'tiktok,short-form',''],
+    ['linkedin-ads','LinkedIn Campaign Manager','PAID_ADVERTISING','https://linkedin.com/campaignmanager','free',0,'b2b,linkedin',''],
+    ['ga4','Google Analytics 4','ANALYTICS','https://analytics.google.com','free',0,'web-analytics,events',''],
+    ['mixpanel','Mixpanel','ANALYTICS','https://mixpanel.com','freemium',28,'product-analytics,funnels',''],
+    ['amplitude','Amplitude','ANALYTICS','https://amplitude.com','freemium',49,'product-analytics,retention',''],
+    ['posthog','PostHog','ANALYTICS','https://posthog.com','freemium',0,'open-source,feature-flags',''],
+    ['fathom','Fathom Analytics','ANALYTICS','https://usefathom.com','paid',14,'privacy,cookie-less',''],
+    ['hubspot','HubSpot','CRM','https://hubspot.com','freemium',50,'crm,marketing,sales',''],
+    ['pipedrive','Pipedrive','CRM','https://pipedrive.com','paid',24,'sales,pipeline',''],
+    ['attio','Attio','CRM','https://attio.com','freemium',18,'modern,flexible',''],
+    ['zapier','Zapier','MARKETING_AUTOMATION','https://zapier.com','freemium',19,'automation,integration',''],
+    ['make','Make','MARKETING_AUTOMATION','https://make.com','freemium',9,'visual,automation','make'],
+    ['n8n','n8n','MARKETING_AUTOMATION','https://n8n.io','free',0,'open-source,self-hosted',''],
+    ['linear','Linear','PROJECT_MANAGEMENT','https://linear.app','freemium',8,'issues,sprints','linear'],
+    ['asana','Asana','PROJECT_MANAGEMENT','https://asana.com','freemium',13,'tasks,timelines',''],
+    ['trello','Trello','PROJECT_MANAGEMENT','https://trello.com','freemium',5,'kanban,simple',''],
+    ['vwo','VWO','A_B_TESTING','https://vwo.com','paid',199,'testing,personalization',''],
+    ['optimizely','Optimizely','A_B_TESTING','https://optimizely.com','paid',500,'experimentation',''],
+    ['hotjar','Hotjar','CUSTOMER_FEEDBACK','https://hotjar.com','freemium',32,'heatmaps,recordings',''],
+    ['clarity','Microsoft Clarity','CUSTOMER_FEEDBACK','https://clarity.microsoft.com','free',0,'heatmaps,recordings',''],
+    ['typeform','Typeform','CUSTOMER_FEEDBACK','https://typeform.com','freemium',25,'forms,surveys','typeform'],
+    ['similarweb','Similarweb','COMPETITIVE_INTEL','https://similarweb.com','paid',199,'traffic,competitors',''],
+    ['spyfu','SpyFu','COMPETITIVE_INTEL','https://spyfu.com','paid',39,'keywords,ppc',''],
+    ['builtwith','BuiltWith','COMPETITIVE_INTEL','https://builtwith.com','freemium',295,'tech-stack,detection',''],
+    ['triple-whale','Triple Whale','ATTRIBUTION','https://triplewhale.com','paid',129,'ecommerce,attribution',''],
+    ['clearbit','Clearbit','DATA_ENRICHMENT','https://clearbit.com','paid',99,'enrichment,prospecting',''],
+    ['apollo','Apollo.io','DATA_ENRICHMENT','https://apollo.io','freemium',49,'leads,enrichment',''],
+    ['resend','Resend','EMAIL_MARKETING','https://resend.com','freemium',0,'transactional,email','resend'],
+    ['elevenlabs','ElevenLabs','VIDEO','https://elevenlabs.io','freemium',0,'voice,ai','elevenlabs'],
+    ['sentry','Sentry','PROJECT_MANAGEMENT','https://sentry.io','freemium',0,'monitoring,errors','sentry'],
+    ['slack','Slack','MARKETING_AUTOMATION','https://slack.com','freemium',0,'chat,notifications','slack']
+  ];
+
+  /* ---------------- utility ---------------- */
+  function s(v) { return v === null || typeof v === 'undefined' ? '' : String(v).trim(); }
+  function json(obj) {
+    return ContentService.createTextOutput(JSON.stringify(obj))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+  function ok(result) { return { ok: true, result: result, version: VERSION }; }
+  function fail(message) { return { ok: false, error: String(message), version: VERSION }; }
+  function uid(prefix) {
+    return (prefix || 'id') + '_' + Utilities.getUuid().replace(/-/g, '').slice(0, 16);
+  }
+  function nowIso() { return new Date().toISOString(); }
+
+  /* ---------------- sheet layer ---------------- */
+  function getDb() {
+    var id = PROPS.getProperty('DB_SHEET_ID');
+    var ss;
+    if (!id) {
+      ss = SpreadsheetApp.create(SHEET_NAME);
+      PROPS.setProperty('DB_SHEET_ID', ss.getId());
+      initSchema(ss);
+      seed(ss);
+      return ss;
+    }
+    ss = SpreadsheetApp.openById(id);
+    initSchema(ss); // idempotent: only writes when header differs
+    return ss;
+  }
+
+  function initSchema(ss) {
+    Object.keys(SCHEMA).forEach(function (name) {
+      var sh = ss.getSheetByName(name) || ss.insertSheet(name);
+      var cols = SCHEMA[name];
+      var last = sh.getLastColumn();
+      var header = last > 0 ? sh.getRange(1, 1, 1, last).getValues()[0] : [];
+      var differs = header.length !== cols.length;
+      if (!differs) {
+        for (var i = 0; i < cols.length; i++) {
+          if (s(header[i]) !== cols[i]) { differs = true; break; }
+        }
+      }
+      if (differs) {
+        sh.getRange(1, 1, 1, cols.length).setValues([cols]);
+      }
+      // force plain text on data columns so leading zeros / IDs survive
+      var rows = Math.max(1, sh.getMaxRows() - 1);
+      sh.getRange(2, 1, rows, cols.length).setNumberFormat('@');
+    });
+  }
+
+  function seed(ss) {
+    var sh = ss.getSheetByName('Tools');
+    var head = sh.getRange(1, 1, 1, SCHEMA.Tools.length).getValues()[0];
+    var idx = {};
+    SCHEMA.Tools.forEach(function (c, i) { idx[c] = i; });
+    var rows = SEED_TOOLS.map(function (t, n) {
+      var row = new Array(SCHEMA.Tools.length).fill('');
+      row[idx.id] = 'tool_' + t[0];
+      row[idx.slug] = t[0];
+      row[idx.name] = t[1];
+      row[idx.category] = t[2];
+      row[idx.website] = t[3];
+      row[idx.pricing] = t[4];
+      row[idx.price] = t[5];
+      row[idx.tags] = t[6];
+      row[idx.integrations] = t[7];
+      row[idx.verified] = 'true';
+      row[idx.createdAt] = nowIso();
+      return row;
+    });
+    if (sh.getLastRow() <= 1 && rows.length) {
+      sh.getRange(2, 1, rows.length, SCHEMA.Tools.length).setValues(rows);
+    }
+    var meta = ss.getSheetByName('Meta');
+    meta.getRange(1, 1, 1, 2).setValues([['key', 'value']]);
+    meta.appendRow(['seededAt', nowIso()]);
+  }
+
+  function rowsToObjects(name) {
+    var ss = getDb();
+    var sh = ss.getSheetByName(name);
+    if (!sh) return [];
+    var cols = SCHEMA[name];
+    var last = sh.getLastRow();
+    if (last <= 1) return [];
+    var data = sh.getRange(1, 1, last, cols.length).getValues();
+    var header = data[0].map(function (h) { return s(h); });
+    var out = [];
+    for (var r = 1; r < data.length; r++) {
+      var o = {};
+      cols.forEach(function (c) { o[c] = ''; });
+      header.forEach(function (h, i) { if (cols.indexOf(h) >= 0) o[h] = data[r][i]; });
+      o._row = r + 1;
+      out.push(o);
+    }
+    return out;
+  }
+
+  function findRow(name, field, value) {
+    var rows = rowsToObjects(name);
+    var want = s(value);
+    for (var i = 0; i < rows.length; i++) {
+      if (s(rows[i][field]) === want) return rows[i];
+    }
+    return null;
+  }
+
+  function upsert(name, obj, keyField) {
+    var ss = getDb();
+    var sh = ss.getSheetByName(name);
+    var cols = SCHEMA[name];
+    var header = sh.getRange(1, 1, 1, cols.length).getValues()[0].map(function (h) { return s(h); });
+    var existing = findRow(name, keyField, obj[keyField]);
+    var row = cols.map(function (c) {
+      var v = obj[c];
+      return typeof v === 'undefined' || v === null ? '' : v;
+    });
+    if (existing) {
+      sh.getRange(existing._row, 1, 1, cols.length).setValues([row]);
+    } else {
+      sh.appendRow(row);
+    }
+    return obj;
+  }
+
+  function deleteRow(name, field, value) {
+    var found = findRow(name, field, value);
+    if (!found) return false;
+    getDb().getSheetByName(name).deleteRow(found._row);
+    return true;
+  }
+
+  /* ---------------- actions ---------------- */
+  function actionPing() {
+    var id = PROPS.getProperty('DB_SHEET_ID') || '(not created)';
+    return ok({ pong: true, dbSheetId: id, serverTime: nowIso(), version: VERSION });
+  }
+
+  function actionBootstrap(args) {
+    var userId = s(args.userId);
+    if (!userId) return fail('userId required');
+    var tools = rowsToObjects('Tools').map(function (t) {
+      return {
+        id: s(t.id), slug: s(t.slug), name: s(t.name), category: s(t.category),
+        website: s(t.website), pricing: s(t.pricing), price: Number(t.price) || 0,
+        tags: s(t.tags), integrations: s(t.integrations), verified: s(t.verified) === 'true'
+      };
+    });
+    var profile = findRow('Users', 'id', userId);
+    var stack = rowsToObjects('StackTools').filter(function (x) {
+      return s(x.userId) === userId;
+    }).map(function (x) {
+      return {
+        id: s(x.id), userId: s(x.userId), toolId: s(x.toolId), status: s(x.status) || 'ACTIVE',
+        monthlyCost: Number(x.monthlyCost) || 0, seats: Number(x.seats) || 1,
+        notes: s(x.notes), startedAt: s(x.startedAt), renewedAt: s(x.renewedAt)
+      };
+    });
+    return ok({
+      categories: CATEGORIES, roles: ROLES, tools: tools,
+      profile: profile ? {
+        id: s(profile.id), email: s(profile.email), name: s(profile.name),
+        role: s(profile.role), customRole: s(profile.customRole), company: s(profile.company)
+      } : null,
+      stack: stack,
+      dbSheetId: PROPS.getProperty('DB_SHEET_ID') || ''
+    });
+  }
+
+  function actionSaveProfile(args) {
+    var userId = s(args.userId);
+    if (!userId) return fail('userId required');
+    if (ROLES.indexOf(s(args.role)) < 0) return fail('invalid role');
+    var p = {
+      id: userId, email: s(args.email), name: s(args.name), role: s(args.role),
+      customRole: s(args.customRole), company: s(args.company),
+      createdAt: nowIso(), updatedAt: nowIso()
+    };
+    var existing = findRow('Users', 'id', userId);
+    if (existing) { p.createdAt = existing.createdAt; }
+    upsert('Users', p, 'id');
+    return ok(p);
+  }
+
+  function actionAddToStack(args) {
+    var userId = s(args.userId);
+    var toolId = s(args.toolId);
+    if (!userId || !toolId) return fail('userId and toolId required');
+    var existing = rowsToObjects('StackTools').filter(function (x) {
+      return s(x.userId) === userId && s(x.toolId) === toolId;
+    })[0];
+    if (existing) return fail('already in stack');
+    var row = {
+      id: uid('st'), userId: userId, toolId: toolId,
+      status: s(args.status) || 'ACTIVE',
+      monthlyCost: Number(args.monthlyCost) || 0,
+      seats: Number(args.seats) || 1,
+      notes: s(args.notes), startedAt: s(args.startedAt), renewedAt: s(args.renewedAt),
+      createdAt: nowIso(), updatedAt: nowIso()
+    };
+    upsert('StackTools', row, 'id');
+    return ok(row);
+  }
+
+  function actionUpdateStack(args) {
+    var id = s(args.id);
+    var userId = s(args.userId);
+    var found = findRow('StackTools', 'id', id);
+    if (!found) return fail('stack item not found');
+    if (s(found.userId) !== userId) return fail('not owner');
+    var fields = ['status','monthlyCost','seats','notes','startedAt','renewedAt'];
+    fields.forEach(function (f) {
+      if (typeof args[f] !== 'undefined' && args[f] !== null) found[f] = args[f];
+    });
+    found.updatedAt = nowIso();
+    upsert('StackTools', found, 'id');
+    return ok(found);
+  }
+
+  function actionRemoveStack(args) {
+    var id = s(args.id);
+    var userId = s(args.userId);
+    var found = findRow('StackTools', 'id', id);
+    if (!found) return fail('stack item not found');
+    if (s(found.userId) !== userId) return fail('not owner');
+    deleteRow('StackTools', 'id', id);
+    return ok({ removed: id });
+  }
+
+  function actionAddCustomTool(args) {
+    var name = s(args.name);
+    if (!name) return fail('tool name required');
+    var slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || uid('tool');
+    var existing = findRow('Tools', 'slug', slug);
+    if (existing) return fail('tool already exists: ' + slug);
+    var t = {
+      id: 'tool_' + slug, slug: slug, name: name,
+      category: s(args.category) || 'OTHER', website: s(args.website),
+      pricing: s(args.pricing) || 'custom', price: Number(args.price) || 0,
+      tags: s(args.tags), integrations: '', verified: 'false', createdAt: nowIso()
+    };
+    upsert('Tools', t, 'id');
+    return ok(t);
+  }
+
+  function actionPeerStats(args) {
+    var toolId = s(args.toolId);
+    if (!toolId) return fail('toolId required');
+    var count = rowsToObjects('StackTools').filter(function (x) {
+      return s(x.toolId) === toolId;
+    }).length;
+    return ok({ toolId: toolId, users: count });
+  }
+
+  function dispatch(action, args) {
+    args = args || {};
+    switch (action) {
+      case 'ping':            return actionPing();
+      case 'bootstrap':       return actionBootstrap(args);
+      case 'saveProfile':     return actionSaveProfile(args);
+      case 'addToStack':      return actionAddToStack(args);
+      case 'updateStack':     return actionUpdateStack(args);
+      case 'removeStack':     return actionRemoveStack(args);
+      case 'addCustomTool':   return actionAddCustomTool(args);
+      case 'peerStats':       return actionPeerStats(args);
+      default:                return fail('Unknown action: ' + action);
+    }
+  }
+
+  /* ---------------- web entry points ---------------- */
+  function doGet(e) {
+    try {
+      var action = e && e.parameter ? s(e.parameter.action) : '';
+      var raw = e && e.parameter ? s(e.parameter.data) : '';
+      var args = {};
+      if (raw) { try { args = JSON.parse(raw); } catch (err) { args = {}; } }
+      // allow flat params too
+      if (e && e.parameter) {
+        Object.keys(e.parameter).forEach(function (k) {
+          if (k !== 'action' && k !== 'data' && k !== '_origin') args[k] = e.parameter[k];
+        });
+      }
+      return json(dispatch(action, args));
+    } catch (err) {
+      return json(fail(err && err.message ? err.message : String(err)));
+    }
+  }
+
+  function doPost(e) {
+    try {
+      var args = {};
+      if (e && e.postData && e.postData.contents) {
+        var body = JSON.parse(e.postData.contents);
+        args = body.payload || body.args || body;
+      }
+      var action = s(args.action || (e && e.parameter ? e.parameter.action : ''));
+      return json(dispatch(action, args));
+    } catch (err) {
+      return json(fail(err && err.message ? err.message : String(err)));
+    }
+  }
+
+  // global entry points: doGet and doPost are declared above.
