@@ -649,41 +649,37 @@
 
   function renderAdmin(view, d) {
     var st = d.stats;
+    var OWNER_EMAIL = 'idris@moaetscandg.org.ng';
+    var me = d.users.filter(function (u) { return u.id === S.userId || String(u.email || '').toLowerCase() === OWNER_EMAIL; })[0] || null;
+    var others = d.users.filter(function (u) { return !me || u.id !== me.id; });
+    var byRole = {};
+    others.forEach(function (u) {
+      if (!byRole[u.role]) byRole[u.role] = [];
+      byRole[u.role].push(u);
+    });
     view.innerHTML =
       '<div class="between"><div><h1>Admin overview</h1>' +
-      '<div class="sub">All registered people and every tool added, across all roles.</div></div>' +
+      '<div class="sub">All accounts and roles. Select any person to see their complete tool stack and monthly cost.</div></div>' +
       '<button class="btn" id="adRefresh"><i class="ti ti-refresh"></i> Refresh</button></div>' +
       '<div class="stats">' +
         stat('People', st.users, '') + stat('Roles', st.roles, '') +
         stat('Tools added', st.stackEntries, '') + stat('Monthly spend', money(st.totalMonthlySpend), '') +
       '</div>' +
-      '<div class="card" style="margin-bottom:16px"><div class="between" style="margin-bottom:12px">' +
-      '<h2>Tools by role</h2><span class="sub">' + st.toolsInCatalog + ' tools in catalog</span></div>' +
-        (d.byRole.length ? '<div class="grid">' + d.byRole.map(function (r) {
-          return '<div class="tile"><div class="tile-top"><div class="tile-title">' + esc(r.role) + '</div>' +
-            '<span class="chip">' + r.users + ' people</span></div>' +
-            '<div class="tile-meta" style="margin-bottom:8px">' + money(r.spend) + ' per month</div>' +
-            (r.tools.length ? '<div class="chips">' + r.tools.map(function (t) {
-              return '<span class="chip">' + esc(t.name) + ' x' + t.count + '</span>';
-            }).join('') + '</div>' : '<div class="sub">No tools added yet</div>') +
-            '</div>';
-        }).join('') + '</div>' : '<div class="empty">No data yet</div>') +
+      (me ? '<div class="you-block"><div class="you-head">Your account</div>' +
+        accountRow(me, d, true) + '</div>' : '') +
+      '<div class="admin-toolbar">' +
+        '<i class="ti ti-search"></i>' +
+        '<input class="input" id="adSearch" placeholder="Search people, roles, emails or tools...">' +
+        '<span class="sub" id="adCount">' + others.length + ' other accounts</span>' +
       '</div>' +
-      '<div class="card"><h2 style="margin-bottom:12px">Every person and their tools</h2>' +
-        (d.users.length ? '<div class="table-wrap"><table><thead><tr>' +
-          '<th>Person</th><th>Role</th><th>Company</th><th>Tools</th><th>Cost/mo</th>' +
-          '</tr></thead><tbody>' + d.users.map(function (u) {
-            var mine = d.stacks.filter(function (x) { return x.userId === u.id; });
-            return '<tr><td><div class="tool-name">' + esc(u.name) + '</div>' +
-              '<div class="tool-cat">' + esc(u.email) + '</div></td>' +
-              '<td>' + esc(u.role) + (u.isAdmin ? ' <span class="badge active">admin</span>' : '') + '</td>' +
-              '<td>' + esc(u.company) + '</td><td>' +
-              (mine.length ? mine.map(function (x) {
-                return '<span class="chip">' + esc(x.toolName) + '</span>';
-              }).join(' ') : '<span class="muted">none</span>') + '</td>' +
-              '<td class="mono">' + money(mine.reduce(function (a, x) { return a + x.monthlyCost; }, 0)) + '</td></tr>';
-          }).join('') + '</tbody></table></div>' : '<div class="empty">No registrations yet</div>') +
-      '</div>';
+      '<div id="adRoles">' + renderRoleBlocks(byRole, d, '') + '</div>';
+
+    var search = document.getElementById('adSearch');
+    search.addEventListener('input', function () {
+      document.getElementById('adRoles').innerHTML = renderRoleBlocks(byRole, d, search.value.trim().toLowerCase());
+      wireAccountRows(view, d);
+    });
+    wireAccountRows(view, d);
     document.getElementById('adRefresh').addEventListener('click', function () {
       var btn = this;
       withBusy(btn, function (restore) {
@@ -692,6 +688,93 @@
         }, function (e) { restore(); showToast(e.message, true); });
       });
     });
+  }
+
+  function renderRoleBlocks(byRole, d, q) {
+    var names = Object.keys(byRole).sort();
+    var html = '';
+    var total = 0;
+    names.forEach(function (role) {
+      var users = byRole[role].filter(function (u) {
+        if (!q) return true;
+        var mine = d.stacks.filter(function (x) { return x.userId === u.id; });
+        var hay = (u.name + ' ' + u.email + ' ' + u.role + ' ' + u.company + ' ' +
+          mine.map(function (x) { return x.toolName; }).join(' ')).toLowerCase();
+        return hay.indexOf(q) >= 0;
+      });
+      if (!users.length) return;
+      total += users.length;
+      var spend = users.reduce(function (a, u) {
+        return a + d.stacks.filter(function (x) { return x.userId === u.id; })
+          .reduce(function (b, x) { return b + x.monthlyCost; }, 0);
+      }, 0);
+      html += '<div class="role-block"><div class="role-head">' +
+        '<h3>' + esc(role) + '</h3>' +
+        '<div class="role-meta">' + users.length + ' account' + (users.length === 1 ? '' : 's') +
+        ' &middot; ' + money(spend) + '/mo</div></div>' +
+        users.map(function (u) { return accountRow(u, d, false); }).join('') + '</div>';
+    });
+    var countEl = document.getElementById('adCount');
+    if (countEl) countEl.textContent = total + ' accounts' + (q ? ' found' : '');
+    return html || '<div class="empty">No accounts match that search.</div>';
+  }
+
+  function accountRow(u, d, isYou) {
+    var mine = d.stacks.filter(function (x) { return x.userId === u.id; });
+    var cost = mine.reduce(function (a, x) { return a + x.monthlyCost; }, 0);
+    var seats = mine.reduce(function (a, x) { return a + (Number(x.seats) || 0); }, 0);
+    return '<div class="account-row" data-user="' + esc(u.id) + '">' +
+      '<div><div class="who">' + esc(u.name) +
+        (u.isAdmin ? ' <span class="plain-badge">Admin</span>' : '') +
+        (isYou ? ' <span class="plain-badge">You</span>' : '') +
+        '</div><div class="mail">' + esc(u.email) + '</div></div>' +
+      '<div class="mail">' + esc(u.company) + '</div>' +
+      '<div class="num">' + mine.length + ' tools</div>' +
+      '<div class="num">' + money(cost) + '</div>' +
+      '<div class="go"><i class="ti ti-chevron-right"></i></div></div>';
+  }
+
+  function wireAccountRows(root, d) {
+    Array.prototype.forEach.call(root.querySelectorAll('[data-user]'), function (row) {
+      if (row._wired) return;
+      row._wired = true;
+      row.addEventListener('click', function () {
+        var id = row.getAttribute('data-user');
+        var u = d.users.filter(function (x) { return x.id === id; })[0];
+        if (u) showPersonDetail(u, d);
+      });
+    });
+  }
+
+  function showPersonDetail(u, d) {
+    var mine = d.stacks.filter(function (x) { return x.userId === u.id; })
+      .sort(function (a, b) { return a.toolName.localeCompare(b.toolName); });
+    var cost = mine.reduce(function (a, x) { return a + x.monthlyCost; }, 0);
+    var seats = mine.reduce(function (a, x) { return a + (Number(x.seats) || 0); }, 0);
+    openModal(
+      '<div class="detail-head"><div class="between">' +
+        '<div><h2>' + esc(u.name) + '</h2><div class="sub">' + esc(u.email) + '</div></div>' +
+        '<button class="icon-btn" data-close="1"><i class="ti ti-x"></i></button></div></div>' +
+      '<div class="detail-grid">' +
+        '<div><span>Role</span><b>' + esc(u.role) + '</b></div>' +
+        '<div><span>Company</span><b>' + esc(u.company) + '</b></div>' +
+        '<div><span>Registered</span><b>' + esc((u.createdAt || '').slice(0, 10) || '-') + '</b></div>' +
+        '<div><span>Account type</span><b>' + (u.isAdmin ? 'Administrator' : 'Member') + '</b></div>' +
+        '<div><span>Tools</span><b>' + mine.length + '</b></div>' +
+        '<div><span>Total seats</span><b>' + seats + '</b></div>' +
+      '</div>' +
+      '<h3 style="margin-bottom:8px">Tools and monthly cost</h3>' +
+      (mine.length ? '<div class="table-wrap"><table><thead><tr>' +
+        '<th>Tool</th><th>Category</th><th>Status</th><th>Cost/mo</th><th>Seats</th><th>Notes</th>' +
+        '</tr></thead><tbody>' + mine.map(function (x) {
+          return '<tr><td class="who">' + esc(x.toolName) + '</td><td>' + esc(prettyRole(x.category)) + '</td>' +
+            '<td>' + esc(x.status) + '</td><td class="num">' + money(x.monthlyCost) + '</td>' +
+            '<td class="num">' + esc(x.seats) + '</td><td>' + esc(x.notes || '-') + '</td></tr>';
+        }).join('') + '</tbody></table></div>' : '<div class="empty">No tools added yet</div>') +
+      '<div class="detail-total"><span>Total per month</span><span>' + money(cost) + '</span></div>' +
+      '<div class="modal-foot"><button class="btn" id="pdClose">Close</button></div>'
+    );
+    modalCard.querySelector('#pdClose').addEventListener('click', closeModal);
   }
 
   /* ---------- boot ---------- */
