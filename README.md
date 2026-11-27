@@ -9,7 +9,9 @@ https://fixfiber.github.io/marketing-stack-manager/
 ## Architecture
 
 - **Frontend:** no-build static SPA (HTML/CSS/JS) hosted on GitHub Pages from `/docs`
+- **Branding:** MOA Professional Institute (MPVTL), official logo served from `docs/assets/mpvtl-logo.png`
 - **Backend / database:** Google Apps Script web app; Google Sheet is the database
+- **Registration:** full name, email, free-text role (user types their own), locked company (MPVTL)
 - **Transport:** cross-origin GET to `/exec` with `action` + `data` params (CORS-safe)
 - **Sheet ID:** `1DIMkQMNBLvKoHhRbaUS1rAXvPA9HnT1oXEqr-twdt6M`
 - **GAS script ID:** `1cWmAb8d_Qeq5Zid_Hi6wEPa3gLqf8ovK24fi4Xtmb9wjFJquU8mMOISa`
