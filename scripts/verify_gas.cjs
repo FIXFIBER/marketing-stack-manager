@@ -114,8 +114,14 @@ r = call('adminData', { userId: 'user_fake_admin', adminKey: 'wrong' });
 check('adminData rejected without key', r.ok === false, JSON.stringify(r));
 r = call('claimAdmin', { userId: 'user_custom', adminKey: 'MPVTL-ADM-GKK8QNI5MHQD' });
 check('claimAdmin with key succeeds', r.ok === true && r.result.isAdmin === true, JSON.stringify(r));
-r = call('adminData', { userId: 'user_custom', adminKey: 'MPVTL-ADM-GKK8QNI5MHQD' });
+r = call('adminData', { userId: 'user_custom', adminUserId: 'user_custom', adminKey: 'MPVTL-ADM-GKK8QNI5MHQD' });
 check('adminData returns all users', r.ok === true && r.result.stats.users >= 2, JSON.stringify(r && r.result && r.result.stats));
+r = call('adminDeleteUser', { userId: 'user_custom', adminUserId: 'user_custom', adminKey: 'MPVTL-ADM-GKK8QNI5MHQD', callerId: 'user_custom' });
+check('admin cannot delete self', r.ok === false, JSON.stringify(r));
+r = call('adminDeleteUser', { userId: 'user_test', adminUserId: 'user_custom', adminKey: 'MPVTL-ADM-GKK8QNI5MHQD', callerId: 'user_custom' });
+check('admin deletes another user', r.ok === true && r.result.removed === true, JSON.stringify(r));
+r = call('adminData', { userId: 'user_custom', adminUserId: 'user_custom', adminKey: 'MPVTL-ADM-GKK8QNI5MHQD' });
+check('deleted user gone from admin data', r.result.users.every(function (u) { return u.id !== 'user_test'; }));
 
 r = call('addToStack', { userId: 'user_test', toolId, status: 'ACTIVE', monthlyCost: 199, seats: 3 });
 check('addToStack ok', r.ok === true, JSON.stringify(r));

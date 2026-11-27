@@ -772,9 +772,30 @@
             '<td class="num">' + esc(x.seats) + '</td><td>' + esc(x.notes || '-') + '</td></tr>';
         }).join('') + '</tbody></table></div>' : '<div class="empty">No tools added yet</div>') +
       '<div class="detail-total"><span>Total per month</span><span>' + money(cost) + '</span></div>' +
-      '<div class="modal-foot"><button class="btn" id="pdClose">Close</button></div>'
+      '<div class="modal-foot">' +
+        '<button class="btn danger" id="pdDelete"><i class="ti ti-trash"></i> Remove account</button>' +
+        '<button class="btn" id="pdClose">Close</button></div>'
     );
     modalCard.querySelector('#pdClose').addEventListener('click', closeModal);
+    modalCard.querySelector('#pdDelete').addEventListener('click', function () {
+      var btn = this;
+      if (btn.dataset.confirm !== '1') {
+        btn.dataset.confirm = '1';
+        btn.innerHTML = '<i class="ti ti-alert-triangle"></i> Confirm removal';
+        showToast('Click again to permanently remove this account and its tools', true);
+        return;
+      }
+      withBusy(btn, function (restore) {
+        api('adminDeleteUser', {
+          userId: u.id, adminUserId: S.userId, adminKey: S.adminKey, callerId: S.userId
+        }, function () {
+          restore(); closeModal(); showToast('Account removed');
+          api('adminData', { userId: S.userId, adminKey: S.adminKey }, function (data) {
+            renderAdmin(document.getElementById('view'), data);
+          });
+        }, function (e) { restore(); showToast(e.message, true); });
+      });
+    });
   }
 
   /* ---------- boot ---------- */

@@ -288,7 +288,7 @@
   }
 
   function isAdmin(args) {
-    var uid = s(args.userId);
+    var uid = s(args.adminUserId || args.userId);
     if (!uid || s(args.adminKey) !== ADMIN_KEY) return false;
     var u = findRow('Users', 'id', uid);
     return !!u && s(u.isAdmin) === 'true';
@@ -307,6 +307,17 @@
     };
     upsert('Users', p, 'id');
     return ok({ id: p.id, role: p.role, isAdmin: true, email: p.email, name: p.name, company: p.company });
+  }
+
+  function actionAdminDeleteUser(args) {
+    if (!isAdmin(args)) return fail('Administrator access denied.');
+    var target = s(args.userId);
+    if (!target) return fail('userId required');
+    if (target === s(args.callerId)) return fail('You cannot delete your own account.');
+    var rows = rowsToObjects('StackTools').filter(function (x) { return s(x.userId) === target; });
+    for (var i = rows.length - 1; i >= 0; i--) deleteRow('StackTools', 'id', s(rows[i].id));
+    var removed = deleteRow('Users', 'id', target);
+    return ok({ removed: removed, stackRowsRemoved: rows.length, userId: target });
   }
 
   function actionAdminData(args) {
@@ -441,6 +452,7 @@
       case 'saveProfile':     return actionSaveProfile(args);
       case 'claimAdmin':      return actionClaimAdmin(args);
       case 'adminData':       return actionAdminData(args);
+      case 'adminDeleteUser': return actionAdminDeleteUser(args);
       case 'addToStack':      return actionAddToStack(args);
       case 'updateStack':     return actionUpdateStack(args);
       case 'removeStack':     return actionRemoveStack(args);
