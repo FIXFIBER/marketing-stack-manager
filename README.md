@@ -4,14 +4,15 @@ A web app where marketing professionals record their role and every software/too
 
 ## Live app
 
-https://fixfiber.github.io/marketing-stack-manager/
+**https://mstack.idaex.name.ng** (Vercel, own domain) · https://stackledger-mpvtl.vercel.app · legacy: https://fixfiber.github.io/marketing-stack-manager/
 
 ## Architecture
 
 - **Frontend:** no-build static SPA (HTML/CSS/JS) hosted on GitHub Pages from `/docs`
 - **Branding:** MOA Professional Institute (MPVTL), official logo served from `docs/assets/mpvtl-logo.png`
 - **Backend / database:** Google Apps Script web app; Google Sheet is the database
-- **Registration:** full name, email, free-text role (user types their own), locked company (MPVTL)
+- **Accounts & login:** email + password sign-in. Registration requires a password (min 6 chars). Pre-password accounts sign in once with the shared default password `mpvtl2026` and are immediately migrated to their own salted SHA-256 hash. Passwords are hashed server-side (per-user salt); the default password lives only in the server code.
+- **Roles:** fixed dropdown of 13 marketing roles + "Other (type your own)". Free-text roles are rejected server-side; the custom title is stored in `customRole`.
 - **Admin:** "Marketing Technician" is a protected admin role. It cannot be self-claimed; unlocking requires a private server-side key entered in the Admin tab. Admin sees every user and every tool across all roles.
 - **Feedback:** every action button disables and shows a "Working..." spinner while the request runs
 - **Transport:** cross-origin GET to `/exec` with `action` + `data` params (CORS-safe)
@@ -23,6 +24,9 @@ https://fixfiber.github.io/marketing-stack-manager/
 
 - `docs/` - static frontend served by GitHub Pages
 - `gas/` - Apps Script backend (`Code.gs`, `appsscript.json`, `.clasp.json`)
+- Deploy frontend to Vercel: the `docs/` folder is the whole site (`vercel.json` → outputDirectory docs). Linked deploy copy pattern: copy docs/ + vercel.json to a linked dir, `npx vercel@latest deploy --prod --yes`.
+- Deploy backend: `cd gas && clasp push --force && clasp version "<msg>" && clasp deploy --versionNumber <n> -d "<msg>"` — NOTE: `clasp deploy -V <x>` does NOT deploy the new code; always pass `--versionNumber`. Then update `docs/config.js` with the new exec URL.
+- Admin account: admin@mpvtl.com (Marketing Technician). Default password mpvtl2026 — change it.
 - `scripts/verify_gas.cjs` - ad-hoc VM verification of backend actions
 
 ## Features

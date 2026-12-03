@@ -104,12 +104,36 @@
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeModal(); });
 
   /* ---------- identity ---------- */
+  var ROLE_LABELS = {
+    CMO: 'CMO — Chief Marketing Officer',
+    VP_MARKETING: 'VP Marketing',
+    GROWTH_LEAD: 'Growth Lead',
+    CONTENT_MARKETER: 'Content Marketer',
+    SEO_SPECIALIST: 'SEO Specialist',
+    PAID_ADS_MANAGER: 'Paid Ads Manager',
+    EMAIL_MARKETER: 'Email Marketer',
+    MARKETING_OPS: 'Marketing Ops',
+    SOCIAL_MEDIA_MANAGER: 'Social Media Manager',
+    PRODUCT_MARKETER: 'Product Marketer',
+    BRAND_MANAGER: 'Brand Manager',
+    MARKETING_ANALYST: 'Marketing Analyst',
+    OTHER: 'Other (type your own)'
+  };
+  function roleLabel(code) { return ROLE_LABELS[code] || code; }
+
+  function roleSelectHtml(selected) {
+    var opts = (S.roles && S.roles.length ? S.roles : Object.keys(ROLE_LABELS)).map(function (r) {
+      var sel = r === selected ? ' selected' : '';
+      return '<option value="' + esc(r) + '"' + sel + '>' + esc(roleLabel(r)) + '</option>';
+    }).join('');
+    return '<select class="input" id="pfRole">' + opts + '</select>';
+  }
+
   function ensureIdentity(cb) {
     if (S.profile) { cb(); return; }
-    if (!S.userId) {
-      S.userId = 'user_' + Math.random().toString(36).slice(2, 10);
-      localStorage.setItem('mstack_user_id', S.userId);
-    }
+    var authed = localStorage.getItem('mstack_user_id');
+    if (!authed) { showAuthScreen(); return; }
+    S.userId = authed;
     api('bootstrap', { userId: S.userId }, function (res) {
       S.tools = res.tools || [];
       S.stack = res.stack || [];
@@ -117,8 +141,102 @@
       S.roles = res.roles || [];
       S.dbId = res.dbSheetId || '';
       if (res.profile) { S.profile = res.profile; cb(); }
-      else setTimeout(function () { showProfileModal(cb); }, 120);
+      else { localStorage.removeItem('mstack_user_id'); showAuthScreen(); }
+    }, function () { showAuthScreen(); });
+  }
+
+  function logout() {
+    localStorage.removeItem('mstack_user_id');
+    S.userId = null; S.profile = null; S.stack = []; S.admin = null;
+    showAuthScreen();
+  }
+
+  /* ---------- auth screen (sign in / create account) ---------- */
+  function showAuthScreen() {
+    document.getElementById('app').innerHTML =
+      '<div class="auth-wrap">' +
+        '<div class="auth-card">' +
+          '<div class="reg-brand">' +
+            '<img src="' + COMPANY.logo + '" alt="' + esc(COMPANY.short) + ' logo" class="reg-logo">' +
+            '<div class="reg-brand-text"><div class="reg-org">' + esc(COMPANY.name) + '</div>' +
+            '<div class="reg-tag">Marketing Stack Manager</div></div>' +
+          '</div>' +
+          '<div class="auth-tabs">' +
+            '<button class="auth-tab is-on" id="tabIn">Sign in</button>' +
+            '<button class="auth-tab" id="tabUp">Create account</button>' +
+          '</div>' +
+          '<div id="authBody"></div>' +
+        '</div>' +
+        '<p class="auth-foot">Your stack is stored on the MPVTL register. One account per person.</p>' +
+      '</div>';
+    var body = document.getElementById('authBody');
+    function signIn() {
+      body.innerHTML =
+        '<div class="field-wrap"><label class="field">Email</label>' +
+          '<input class="input" id="inEmail" type="email" placeholder="you@mpvtl.com" autocomplete="email"></div>' +
+        '<div class="field-wrap"><label class="field">Password</label>' +
+          '<input class="input" id="inPass" type="password" placeholder="Your password" autocomplete="current-password"></div>' +
+        '<button class="btn btn-primary" id="inGo" style="width:100%">Sign in</button>' +
+        '<div class="help" style="margin-top:12px">Existing account from before passwords? Your default password is <b>mpvtl2026</b> — sign in with it once and set your own anytime.</div>';
+      document.getElementById('inGo').addEventListener('click', function () {
+        var btn = this, email = document.getElementById('inEmail').value.trim(), pass = document.getElementById('inPass').value;
+        if (!email || !pass) { showToast('Email and password are required', true); return; }
+        withBusy(btn, function (restore) {
+          api('login', { email: email, password: pass }, function (res) {
+            S.userId = res.userId; S.profile = res;
+            localStorage.setItem('mstack_user_id', S.userId);
+            restore(); start();
+          }, function (e) { restore(); showToast(e.message, true); });
+        });
+      });
+    }
+    function signUp() {
+      body.innerHTML =
+        '<div class="field-wrap"><label class="field">Full name</label>' +
+          '<input class="input" id="upName" placeholder="e.g. Idris Adeleke"></div>' +
+        '<div class="field-wrap"><label class="field">Email address</label>' +
+          '<input class="input" id="upEmail" type="email" placeholder="you@company.com" autocomplete="email"></div>' +
+        '<div class="field-wrap"><label class="field">Your role</label>' + roleSelectHtml('') +
+          '<div class="help" id="roleHelp">Pick the closest match — choose Other to type your own title.</div></div>' +
+        '<div class="field-wrap hidden" id="customWrap"><label class="field">Your role, in your words</label>' +
+          '<input class="input" id="upCustom" placeholder="e.g. Brand Strategist / Content Lead" maxlength="80"></div>' +
+        '<div class="field-wrap"><label class="field">Password</label>' +
+          '<input class="input" id="upPass" type="password" placeholder="At least 6 characters" autocomplete="new-password"></div>' +
+        '<button class="btn btn-primary" id="upGo" style="width:100%">Create my account</button>';
+      var sel = document.getElementById('pfRole');
+      sel.addEventListener('change', function () {
+        document.getElementById('customWrap').classList.toggle('hidden', sel.value !== 'OTHER');
+      });
+      document.getElementById('upGo').addEventListener('click', function () {
+        var btn = this;
+        var payload = {
+          name: document.getElementById('upName').value.trim(),
+          email: document.getElementById('upEmail').value.trim(),
+          role: sel.value,
+          customRole: (document.getElementById('upCustom') || {}).value || '',
+          password: document.getElementById('upPass').value,
+          company: COMPANY.name
+        };
+        if (!payload.name || !payload.email || !payload.role || !payload.password) { showToast('All fields are required', true); return; }
+        withBusy(btn, function (restore) {
+          api('register', payload, function (res) {
+            S.userId = res.userId; S.profile = res;
+            localStorage.setItem('mstack_user_id', S.userId);
+            restore(); start();
+          }, function (e) { restore(); showToast(e.message, true); });
+        });
+      });
+    }
+    document.getElementById('tabIn').addEventListener('click', function () {
+      this.classList.add('is-on'); document.getElementById('tabUp').classList.remove('is-on'); signIn();
     });
+    document.getElementById('tabUp').addEventListener('click', function () {
+      this.classList.add('is-on'); document.getElementById('tabIn').classList.remove('is-on');
+      api('ping', {}, function () {}, function () {});
+      S.roles = S.roles && S.roles.length ? S.roles : ['CMO','VP_MARKETING','GROWTH_LEAD','CONTENT_MARKETER','SEO_SPECIALIST','PAID_ADS_MANAGER','EMAIL_MARKETER','MARKETING_OPS','SOCIAL_MEDIA_MANAGER','PRODUCT_MARKETER','BRAND_MANAGER','MARKETING_ANALYST','OTHER'];
+      signUp();
+    });
+    signIn();
   }
 
   var COMPANY = {
@@ -130,6 +248,13 @@
 
   function showProfileModal(after) {
     var p = S.profile || {};
+    var afterOpen = function () {
+      var sel = document.getElementById('pfRole');
+      if (sel) sel.addEventListener('change', function () {
+        var w = document.getElementById('pfCustomWrap');
+        if (w) w.classList.toggle('hidden', sel.value !== 'OTHER');
+      });
+    };
     openModal(
       '<div class="reg-brand">' +
         '<img src="' + COMPANY.logo + '" alt="' + esc(COMPANY.short) + ' logo" class="reg-logo">' +
@@ -144,26 +269,34 @@
       '<div class="field-wrap"><label class="field">Email address</label>' +
         '<input class="input" id="pfEmail" type="email" placeholder="you@company.com" value="' + esc(p.email || '') + '"></div>' +
       '<div class="field-wrap"><label class="field">Your role</label>' +
-        '<input class="input" id="pfRole" placeholder="Type your role, e.g. Growth Lead" value="' + esc(p.role || '') + '">' +
-        '<div class="help">Write whatever title you use. There is no fixed list.</div></div>' +
+        roleSelectHtml(p.role || '') +
+        '<div class="help" id="pfRoleHelp">Pick the closest match — choose Other to type your own title.</div></div>' +
+      '<div class="field-wrap' + (p.role === 'OTHER' ? '' : ' hidden') + '" id="pfCustomWrap"><label class="field">Your role, in your words</label>' +
+        '<input class="input" id="pfCustom" placeholder="e.g. Brand Strategist / Content Lead" maxlength="80" value="' + esc(p.customRole || '') + '"></div>' +
       '<div class="field-wrap"><label class="field">Company</label>' +
         '<div class="locked-field"><img src="' + COMPANY.logo + '" alt="" class="lock-logo">' +
         '<span>' + esc(COMPANY.name) + '</span><i class="ti ti-lock"></i></div></div>' +
       '<div class="modal-foot"><button class="btn primary" id="pfSave"><i class="ti ti-check"></i> Complete registration</button></div>'
     );
+    afterOpen();
     // modal-scoped query, never #app (skill: modal elements live in #modalCard)
     modalCard.querySelector('#pfSave').addEventListener('click', function () {
       var btn = this;
       var name = modalCard.querySelector('#pfName').value.trim();
       var email = modalCard.querySelector('#pfEmail').value.trim();
-      var role = modalCard.querySelector('#pfRole').value.trim();
+      var role = modalCard.querySelector('#pfRole').value;
+      var customRole = (modalCard.querySelector('#pfCustom') || {}).value || '';
       if (!name || !email || !role) {
         showToast('Name, email and role are required', true);
         return;
       }
+      if (role === 'OTHER' && !customRole.trim()) {
+        showToast('Type your role to continue', true);
+        return;
+      }
       var payload = {
         userId: S.userId, name: name, email: email,
-        company: COMPANY.name, role: role, customRole: '', adminKey: S.adminKey || undefined
+        company: COMPANY.name, role: role, customRole: customRole.trim(), adminKey: S.adminKey || undefined
       };
       withBusy(btn, function (restore) {
         api('saveProfile', payload, function (res) {
@@ -196,6 +329,7 @@
             '<div class="top-actions">' +
               '<span class="role-pill"><i class="ti ti-user-circle"></i> ' + esc(roleLabel) + '</span>' +
               '<button class="btn sm" id="btnProfile"><i class="ti ti-user"></i> ' + esc(S.profile ? S.profile.name.split(' ')[0] : 'Profile') + '</button>' +
+              '<button class="btn sm" id="btnLogout" title="Sign out"><i class="ti ti-logout"></i></button>' +
             '</div>' +
           '</header>' +
           '<main class="content" id="view"></main>' +
@@ -204,6 +338,7 @@
     Array.prototype.forEach.call(app.querySelectorAll('.nav-item'), function (b) {
       b.addEventListener('click', function () { go(b.getAttribute('data-view')); });
     });
+    app.querySelector('#btnLogout').addEventListener('click', logout);
     app.querySelector('#btnProfile').addEventListener('click', function () {
       var btn = this;
       withBusy(btn, function (restore) {

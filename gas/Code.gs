@@ -16,10 +16,36 @@
   var VERSION = 'mstack-v1';
   var ADMIN_ROLE = 'Marketing Technician';
   var ADMIN_KEY = 'MPVTL-ADM-GKK8QNI5MHQD'; // server-side only; never sent to the browser
+  var DEFAULT_PASS = 'mpvtl2026'; // existing accounts sign in with this once, then it is replaced by their own
+
+  /* ---- auth helpers ---- */
+  function hashPassword(salt, pass) {
+    var raw = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, s(salt) + ':' + s(pass));
+    return raw.map(function (b) { return ('0' + (b & 0xFF).toString(16)).slice(-2); }).join('');
+  }
+  function newSalt() {
+    // getRandomBytes is not available in this GAS runtime - two uuids give 48
+    // hex chars of platform randomness, plenty for a per-user salt
+    return (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
+  }
+  /* the Users sheet predates salt/passHash - append missing schema columns to the
+     header row exactly once so upsert/rowsToObjects keep working */
+  function ensureColumns(name) {
+    var sh = getDb().getSheetByName(name);
+    var cols = SCHEMA[name];
+    var lastCol = Math.max(sh.getLastColumn(), 1);
+    var header = sh.getRange(1, 1, 1, lastCol).getValues()[0].map(function (h) { return s(h); });
+    cols.forEach(function (c) {
+      if (header.indexOf(c) === -1) {
+        header.push(c);
+        sh.getRange(1, header.length).setValue(c);
+      }
+    });
+  }
 
   /* ---------------- schema (single source of truth) ---------------- */
   var SCHEMA = {
-    Users:      ['id', 'email', 'name', 'role', 'customRole', 'company', 'isAdmin', 'createdAt', 'updatedAt'],
+    Users:      ['id', 'email', 'name', 'role', 'customRole', 'company', 'isAdmin', 'salt', 'passHash', 'createdAt', 'updatedAt'],
     Tools:      ['id', 'slug', 'name', 'category', 'website', 'pricing', 'price', 'tags', 'integrations', 'verified', 'createdAt'],
     StackTools: ['id', 'userId', 'toolId', 'status', 'monthlyCost', 'seats', 'notes', 'startedAt', 'renewedAt', 'createdAt', 'updatedAt'],
     Meta:       ['key', 'value']
@@ -262,19 +288,26 @@
     });
   }
 
+  function validRole(role) { return ROLES.indexOf(role) !== -1; }
+
   function actionSaveProfile(args) {
     var userId = s(args.userId);
     if (!userId) return fail('userId required');
     var role = s(args.role);
     if (!role) return fail('role is required');
-    if (role.length > 80) return fail('role must be 80 characters or fewer');
+    if (!validRole(role)) return fail('Pick a role from the list.');
+    var customRole = s(args.customRole);
+    if (role === 'OTHER') {
+      if (!customRole) return fail('Type your role to continue.');
+      if (customRole.length > 80) return fail('Role must be 80 characters or fewer');
+    }
     var isAdminRole = role.toLowerCase() === ADMIN_ROLE.toLowerCase();
     if (isAdminRole && s(args.adminKey) !== ADMIN_KEY) {
       return fail('That role is restricted. Admin access requires the administrator key.');
     }
     var p = {
       id: userId, email: s(args.email), name: s(args.name), role: role,
-      customRole: '', company: s(args.company) || 'MOA Professional Institute (MPVTL)',
+      customRole: role === 'OTHER' ? customRole : '', company: s(args.company) || 'MOA Professional Institute (MPVTL)',
       isAdmin: isAdminRole ? 'true' : 'false',
       createdAt: nowIso(), updatedAt: nowIso()
     };
@@ -285,6 +318,81 @@
       id: p.id, email: p.email, name: p.name, role: p.role,
       customRole: p.customRole, company: p.company, isAdmin: isAdminRole
     });
+  }
+
+  /* ---- accounts: register / login / change password ---- */
+  function actionRegister(args) {
+    var name = s(args.name), email = s(args.email).toLowerCase();
+    var role = s(args.role), customRole = s(args.customRole);
+    var pass = s(args.password);
+    if (!name) return fail('Name is required');
+    if (!email || email.indexOf('@') === -1) return fail('A valid email is required');
+    if (!role) return fail('Role is required');
+    if (!validRole(role)) return fail('Pick a role from the list.');
+    if (role === 'OTHER' && !customRole) return fail('Type your role to continue.');
+    if (!pass || pass.length < 6) return fail('Password must be at least 6 characters.');
+    if (findRow('Users', 'email', email)) return fail('That email is already registered. Sign in instead.');
+    var isAdminRole = role.toLowerCase() === ADMIN_ROLE.toLowerCase();
+    if (isAdminRole) return fail('That role is restricted. Admin access requires the administrator key.');
+    var salt = newSalt();
+    var p = {
+      id: s(args.userId) || Utilities.getUuid(), email: email, name: name, role: role,
+      customRole: role === 'OTHER' ? customRole : '',
+      company: s(args.company) || 'MOA Professional Institute (MPVTL)',
+      isAdmin: 'false', salt: salt, passHash: hashPassword(salt, pass),
+      createdAt: nowIso(), updatedAt: nowIso()
+    };
+    upsert('Users', p, 'id');
+    return ok({ userId: p.id, email: p.email, name: p.name, role: p.role, customRole: p.customRole, company: p.company, isAdmin: false });
+  }
+
+  function actionLogin(args) {
+    var email = s(args.email).toLowerCase(), pass = s(args.password);
+    if (!email || !pass) return fail('Email and password are required.');
+    var u = findRow('Users', 'email', email);
+    if (!u) return fail('No account with that email. Create one first.');
+    var storedHash = s(u.passHash);
+    var supplied = '';
+    if (storedHash) {
+      supplied = hashPassword(s(u.salt), pass);
+      if (supplied !== storedHash) return fail('Wrong password. Try again.');
+    } else {
+      // pre-login era account: the shared default password unlocks it once,
+      // and the account is immediately migrated to its own private hash
+      if (pass !== DEFAULT_PASS) return fail('Use your default password (mpvtl2026), then set your own.');
+      var salt = newSalt();
+      u.salt = salt;
+      u.passHash = hashPassword(salt, pass);
+      getDb().getSheetByName('Users').getRange(u._row, 1, 1, SCHEMA.Users.length).setValues([
+        SCHEMA.Users.map(function (c) { return typeof u[c] === 'undefined' ? '' : u[c]; })
+      ]);
+    }
+    return ok({
+      userId: s(u.id), email: s(u.email), name: s(u.name), role: s(u.role),
+      customRole: s(u.customRole), company: s(u.company), isAdmin: s(u.isAdmin) === 'true'
+    });
+  }
+
+  function actionChangePassword(args) {
+    var userId = s(args.userId);
+    if (!userId) return fail('userId required');
+    var u = findRow('Users', 'id', userId);
+    if (!u) return fail('Account not found.');
+    var current = s(args.currentPassword), next = s(args.newPassword);
+    if (s(u.passHash)) {
+      if (hashPassword(s(u.salt), current) !== s(u.passHash)) return fail('Current password is wrong.');
+    } else if (current !== DEFAULT_PASS) {
+      return fail('Use your default password (mpvtl2026) first.');
+    }
+    if (!next || next.length < 6) return fail('New password must be at least 6 characters.');
+    var salt = newSalt();
+    u.salt = salt;
+    u.passHash = hashPassword(salt, next);
+    u.updatedAt = nowIso();
+    getDb().getSheetByName('Users').getRange(u._row, 1, 1, SCHEMA.Users.length).setValues([
+      SCHEMA.Users.map(function (c) { return typeof u[c] === 'undefined' ? '' : u[c]; })
+    ]);
+    return ok({ changed: true });
   }
 
   function isAdmin(args) {
@@ -446,10 +554,14 @@
 
   function dispatch(action, args) {
     args = args || {};
+    ensureColumns('Users');
     switch (action) {
       case 'ping':            return actionPing();
       case 'bootstrap':       return actionBootstrap(args);
       case 'saveProfile':     return actionSaveProfile(args);
+      case 'register':        return actionRegister(args);
+      case 'login':           return actionLogin(args);
+      case 'changePassword':  return actionChangePassword(args);
       case 'claimAdmin':      return actionClaimAdmin(args);
       case 'adminData':       return actionAdminData(args);
       case 'adminDeleteUser': return actionAdminDeleteUser(args);

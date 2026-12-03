@@ -13,6 +13,12 @@ function makeSheet(headers) {
     getLastColumn() { return rows[0].length; },
     getMaxRows() { return Math.max(1000, rows.length); },
     getRange(r, c, nr, nc) {
+      if (nr === undefined && nc === undefined) {
+        return {
+          getValue() { return (rows[r - 1] || [])[c - 1] || ''; },
+          setValue(v) { while (rows.length < r) rows.push([]); while (rows[r - 1].length < c) rows[r - 1].push(''); rows[r - 1][c - 1] = v; return this; }
+        };
+      }
       if (r === 1 && nr === 1) {
         return {
           getValues() { return [rows[0].slice(c - 1, c - 1 + nc)]; },
@@ -58,7 +64,16 @@ const ctx = {
   },
   Utilities: { getUuid() { return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
     const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16);
-  }); } },
+  }); },
+    DigestAlgorithm: { SHA_256: 'SHA_256' },
+    computeDigest(algo, str) {
+      // deterministic stand-in for SHA-256: enough for VM behaviour tests
+      const h = str => { let a = 2166136261; for (let i = 0; i < str.length; i++) { a ^= str.charCodeAt(i); a = Math.imul(a, 16777619) >>> 0; } return a; };
+      const out = [];
+      for (let i = 0; i < 32; i++) out.push(h(str + ':' + i) & 255);
+      return out;
+    },
+    getRandomBytes(n) { const out = []; for (let i = 0; i < n; i++) out.push(Math.floor(Math.random() * 256)); return out; } },
   ContentService: {
     createTextOutput(v) { return { v, setMimeType(m) { this.mime = m; return this; } }; },
     MimeType: { JSON: 'application/json' }
@@ -102,13 +117,20 @@ check('saveProfile ok', r.ok === true, JSON.stringify(r));
 r = call('bootstrap', { userId: 'user_test' });
 check('profile persisted', r.result.profile && r.result.profile.role === 'SEO_SPECIALIST');
 
-r = call('saveProfile', { userId: 'user_custom', name: 'Custom User', email: 'c@x.com', role: 'Brand Strategist / Content Lead' });
-check('free-text role accepted', r.ok === true, JSON.stringify(r));
+r = call('saveProfile', { userId: 'user_custom', name: 'Custom User', email: 'c@x.com', role: 'OTHER', customRole: 'Brand Strategist / Content Lead' });
+check('OTHER with customRole accepted', r.ok === true, JSON.stringify(r));
+check('customRole persisted', r.ok && r.result.customRole === 'Brand Strategist / Content Lead', JSON.stringify(r.result));
+r = call('saveProfile', { userId: 'user_other_nocustom', name: 'No Custom', email: 'nc@x.com', role: 'OTHER' });
+check('OTHER without customRole rejected', r.ok === false, JSON.stringify(r));
+r = call('saveProfile', { userId: 'user_badrole', name: 'Bad Role', email: 'br@x.com', role: 'Free Text nonsense' });
+check('free-text role rejected', r.ok === false, JSON.stringify(r));
 r = call('saveProfile', { userId: 'user_bad', name: 'Bad User', email: 'b@x.com', role: '' });
 check('empty role rejected', r.ok === false, JSON.stringify(r));
 
 // admin role is locked behind the server-side key
-r = call('saveProfile', { userId: 'user_fake_admin', name: 'Fake', email: 'f@x.com', role: 'Marketing Technician' });
+r = call('saveProfile', { userId: 'user_fake_admin', name: 'Fake', email: 'f@x.com', role: 'CMO' });
+check('normal role saves fine', r.ok === true, JSON.stringify(r));
+r = call('saveProfile', { userId: 'user_fake_admin2', name: 'Fake Admin', email: 'fa@x.com', role: 'Marketing Technician' });
 check('admin role rejected without key', r.ok === false, JSON.stringify(r));
 r = call('adminData', { userId: 'user_fake_admin', adminKey: 'wrong' });
 check('adminData rejected without key', r.ok === false, JSON.stringify(r));
@@ -154,6 +176,37 @@ check('non-owner removal rejected', r.ok === false, JSON.stringify(r));
 
 r = call('doSomethingUnknown', {});
 check('unknown action rejected', r.ok === false && /Unknown action/.test(r.error));
+
+console.log('\n== auth: register / login / default-password migration ==');
+r = call('register', { name: 'Ada Obi', email: 'ada@mpvtl.com', role: 'SOCIAL_MEDIA_MANAGER', password: 'adanew1' });
+check('register ok', r.ok === true, JSON.stringify(r));
+check('register returns userId', r.ok && !!r.result.userId, JSON.stringify(r.result));
+const adaId = r.ok && r.result.userId;
+r = call('register', { name: 'Dup', email: 'ada@mpvtl.com', role: 'CMO', password: 'whatever1' });
+check('duplicate email rejected', r.ok === false, JSON.stringify(r));
+r = call('register', { name: 'Short', email: 's@x.com', role: 'CMO', password: '123' });
+check('short password rejected', r.ok === false, JSON.stringify(r));
+r = call('login', { email: 'nosuch@x.com', password: 'whatever' });
+check('unknown email rejected', r.ok === false, JSON.stringify(r));
+r = call('saveProfile', { userId: 'legacy_user', name: 'Legacy User', email: 'legacy@mpvtl.com', role: 'GROWTH_LEAD' });
+check('legacy account created (no password)', r.ok === true, JSON.stringify(r));
+r = call('login', { email: 'legacy@mpvtl.com', password: 'wrongpass' });
+check('legacy wrong default pass rejected', r.ok === false, JSON.stringify(r));
+r = call('login', { email: 'legacy@mpvtl.com', password: 'mpvtl2026' });
+check('legacy default pass migrates account', r.ok === true, JSON.stringify(r));
+check('migration returns userId', r.ok && r.result.userId === 'legacy_user', JSON.stringify(r.result));
+r = call('login', { email: 'legacy@mpvtl.com', password: 'mpvtl2026' });
+check('migrated account still signs in', r.ok === true, JSON.stringify(r));
+r = call('login', { email: 'ada@mpvtl.com', password: 'adanew1' });
+check('registered account signs in', r.ok === true, JSON.stringify(r));
+r = call('login', { email: 'ada@mpvtl.com', password: 'wrongpass' });
+check('registered wrong pass rejected', r.ok === false, JSON.stringify(r));
+r = call('changePassword', { userId: adaId, currentPassword: 'adanew1', newPassword: 'adanew2' });
+check('change password ok', r.ok === true, JSON.stringify(r));
+r = call('login', { email: 'ada@mpvtl.com', password: 'adanew2' });
+check('new password signs in', r.ok === true, JSON.stringify(r));
+r = call('login', { email: 'ada@mpvtl.com', password: 'adanew1' });
+check('old password rejected after change', r.ok === false, JSON.stringify(r));
 
 console.log('\nRESULT:', pass, 'passed,', fail, 'failed');
 process.exit(fail ? 1 : 0);
